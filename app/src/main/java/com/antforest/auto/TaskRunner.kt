@@ -222,14 +222,16 @@ object TaskRunner {
 
     private suspend fun executeM3Plugins(ctx: Context, svc: AutoService, which: String) {
         val all = which == "m3_all"
-        if ((which == "energy_rain" || (all && Config.energyRainEnabled(ctx))) &&
+        val rain = (which == "energy_rain" || (all && Config.energyRainEnabled(ctx))) &&
             DailyStateStore.read(ctx).energyRainRounds < 2
-        ) {
+        val mole = (which == "whack_mole" || (all && Config.whackMoleEnabled(ctx))) &&
+            !DailyStateStore.read(ctx).whackMoleDone
+        // 授权页可能把本应用带回前台，进入森林前只请求一次。
+        if (rain || mole) FastCapture.ensureReady(ctx, 3500L)
+        if (rain) {
             if (openOwnForest(ctx, svc).first) EnergyRainPlugin.run(ctx, svc)
         }
-        if ((which == "whack_mole" || (all && Config.whackMoleEnabled(ctx))) &&
-            !DailyStateStore.read(ctx).whackMoleDone
-        ) {
+        if (mole) {
             if (openOwnForest(ctx, svc).first) WhackMolePlugin.run(ctx, svc)
         }
         if ((which == "patrol" || (all && Config.patrolEnabled(ctx))) &&

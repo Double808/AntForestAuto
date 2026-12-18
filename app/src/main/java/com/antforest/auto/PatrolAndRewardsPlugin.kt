@@ -10,67 +10,75 @@ import android.graphics.Rect
  */
 object PatrolAndRewardsPlugin {
 
-    /** 执行每日保护地巡护。 */
+    /** 执行每日保护地巡护（实测新版为掷骰子式「Go!」按钮，右上角「×N」为剩余步数）。 */
     suspend fun runPatrol(ctx: Context, svc: AutoService): Boolean {
         if (DailyStateStore.read(ctx).patrolDone) {
             AppLog.i("保护地巡护: 今日已完成，跳过")
             return false
         }
-
-        val entered = enterPatrolFromHome(ctx, svc)
-        if (!entered) {
+        if (!enterPatrolFromHome(ctx, svc)) {
             AppLog.w("保护地巡护: 未找到首页入口，跳过")
             return false
         }
-        Human.sleep(2400, 3200)
+        Human.sleep(2600, 3300)
 
-        val actionKws = listOf(
-            "开始巡护", "继续巡护", "派动物巡护", "去巡护",
-            "开心收下", "收下拼图", "领取奖励", "立即领取", "我知道了", "继续前进"
-        )
-        var actions = 0
-
-        for (step in 1..10) {
+        val popupKws = listOf("开心收下", "收下拼图", "领取奖励", "立即领取", "我知道了", "继续前进", "收下", "好的")
+        val progress = PatrolProgress()
+        var rolls = 0
+        for (step in 1..30) {
+            if (svc.activePackage() != AlipayPage.PKG) break
             val texts = svc.collectTexts(AlipayPage.PKG)
-            val all = texts.joinToString("|")
-            if (all.contains("今日巡护次数已用完") || all.contains("明天再来") || all.contains("已无巡护机会")) {
-                AppLog.i("保护地巡护: 今日次数已用完")
+            if (texts.any { it.contains("今日巡护次数已用完") || it.contains("已无巡护机会") }) {
                 DailyStateStore.markPatrol(ctx)
                 break
             }
-
-            // 优先查原生/WebView 按钮节点
-            val node = svc.findNode(AlipayPage.PKG) { n ->
+            // 1) 先清理弹窗
+            val popup = svc.findNode(AlipayPage.PKG) { n ->
                 val t = n.text?.toString()?.trim() ?: ""
-                actionKws.any { t.contains(it) } && n.isClickable
+                t in popupKws && n.isVisibleToUser
             }
-            if (node != null && node.second.width() > 30 && node.second.height() > 20) {
-                AppLog.i("保护地巡护 第${step}步: 点击 [${node.first.text}]")
-                Human.tapRect(svc, node.second)
-                actions++
-                Human.sleep(1600, 2300)
+            if (popup != null && popup.second.width() > 30) {
+                AppLog.i("保护地巡护: 关闭弹窗 [${popup.first.text}]")
+                Human.tapRect(svc, popup.second)
+                Human.sleep(1200, 1700)
                 continue
             }
 
-            // 降级 OCR 查找按钮
+            val go = svc.findNode(AlipayPage.PKG) {
+                it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == "GO"
+            }?.second?.takeIf { it.width() > 30 && it.height() > 20 }
             val bmp = svc.screenshot() ?: break
-            val hit = try {
-                Vision.findOcr(Vision.ocr(bmp), *actionKws.toTypedArray())
+            val items = try {
+                val w = bmp.width
+                val h = bmp.height
+                // 实机角标跨过 GO 的上边缘，排除下方奖励和伙伴数量。
+                val roi = if (go != null) Rect(
+                    go.centerX(), go.top - go.height() / 3, go.right + go.width() / 8, go.top + go.height() / 3
+                ) else Rect(w / 4, h * 70 / 100, w * 78 / 100, h * 84 / 100)
+                Vision.ocr(bmp, roi)
             } finally {
                 bmp.recycle()
             }
-            if (hit != null) {
-                AppLog.i("保护地巡护 第${step}步: OCR 点击 [${hit.text}]")
-                Human.tapRect(svc, hit.bounds)
-                actions++
-                Human.sleep(1600, 2300)
-            } else {
-                AppLog.i("保护地巡护: 未发现更多可交互按钮，结束 (共执行 $actions 步)")
-                if (actions > 0) DailyStateStore.markPatrol(ctx)
+            val target = go ?: items.firstOrNull {
+                it.text.trimEnd('!', '！').equals("Go", ignoreCase = true)
+            }?.bounds
+            val stepsLeft = GameLabels.steps(items.map { it.text })
+            AppLog.i("保护地巡护: 剩余步数=${stepsLeft ?: "?"} Go按钮=${target != null}")
+            if (target == null || svc.activePackage() != AlipayPage.PKG) break
+            if (stepsLeft == 0) {
+                AppLog.i("保护地巡护: 步数已用完 (共掷 $rolls 次)")
+                DailyStateStore.markPatrol(ctx)
                 break
             }
+            if (!progress.canRoll(stepsLeft)) {
+                AppLog.w("保护地巡护: 连续三次未确认步数减少，停止并保留重试机会")
+                break
+            }
+            if (!Human.tapRect(svc, target)) break
+            rolls++
+            Human.sleep(3000, 3800) // 等待角色行走动画
         }
-        return actions > 0
+        return rolls > 0
     }
 
     private suspend fun enterPatrolFromHome(ctx: Context, svc: AutoService): Boolean {
@@ -96,8 +104,8 @@ object PatrolAndRewardsPlugin {
                 Human.tapRect(svc, hit.bounds)
                 true
             } else {
-                // 比例兜底（基于 m1_forest.png 实测左侧保护地位置）
-                val pt = Vision.pt(w, h, 0.14f, 0.54f)
+                // 比例兜底（红米实测首页左侧「保护地」木牌中心 (126,1266)）
+                val pt = Vision.pt(w, h, 0.117f, 0.527f)
                 AppLog.i("保护地巡护: 比例兜底点击 (${pt.x.toInt()},${pt.y.toInt()})")
                 Human.tap(svc, pt.x, pt.y)
                 true

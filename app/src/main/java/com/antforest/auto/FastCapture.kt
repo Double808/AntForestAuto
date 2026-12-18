@@ -3,7 +3,6 @@ package com.antforest.auto
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -13,19 +12,21 @@ import android.media.projection.MediaProjectionManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import java.nio.ByteOrder
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * 高速截屏引擎（MediaProjection + ImageReader）：
- * - 用于能量雨、打地鼠等高频互动小游戏（单帧 < 15ms，15~25 FPS）
+ * - 用于能量雨、打地鼠的连续取帧。
  * - 自动按 1/2 分辨率（540x1200）采集，内存仅 ~2.5MB，避免触发澎湃 OS 内存回收
  * - 配合 ADB `appops set com.antforest.auto PROJECT_MEDIA allow` 静默免弹窗授权
  */
 object FastCapture {
-    private var projection: MediaProjection? = null
+    @Volatile private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
-    private var reader: ImageReader? = null
+    @Volatile private var reader: ImageReader? = null
     private var thread: HandlerThread? = null
 
     var scale: Int = 2
@@ -98,7 +99,7 @@ object FastCapture {
         mp.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() {
                 AppLog.w("FastCapture: MediaProjection 已停止")
-                release()
+                if (projection === mp) release()
             }
         }, handler)
 
@@ -116,25 +117,38 @@ object FastCapture {
         AppLog.i("FastCapture: 已就绪 ${capWidth}x${capHeight} (scale=1/$scale)")
     }
 
-    /** 抓取最新一帧（返回缩略后的 Bitmap，调用方必须 recycle；坐标乘以 scale 即为全屏像素）。 */
-    fun grabFrame(): Bitmap? {
-        val img = runCatching { reader?.acquireLatestImage() }.getOrNull() ?: return null
+    /** 在消耗游戏机会之前验证流确实可读，避免其他录屏接管后的黑帧。 */
+    suspend fun verifyStream(): Boolean {
+        if (!isReady) return false
+        val pixels = IntArray(capWidth * capHeight)
+        var good = 0
+        repeat(16) {
+            if (readPixels(pixels) && pixels.any { (it and 0xffffff) != 0 }) {
+                if (++good >= 2) return true
+            }
+            delay(32)
+        }
+        return false
+    }
+
+    /** 每局只分配一次像素数组，直接复用 RGBA 缓冲，跳过行尾填充。 */
+    fun readPixels(out: IntArray): Boolean {
+        val img = runCatching { reader?.acquireLatestImage() }.getOrNull() ?: return false
         return try {
             val plane = img.planes[0]
-            val buf = plane.buffer
-            val pixelStride = plane.pixelStride
-            val rowStride = plane.rowStride
-            val rowPadding = rowStride - pixelStride * capWidth
-            val fullW = capWidth + rowPadding / pixelStride
-            val tmp = Bitmap.createBitmap(fullW, capHeight, Bitmap.Config.ARGB_8888)
-            tmp.copyPixelsFromBuffer(buf)
-            if (fullW == capWidth) tmp else {
-                val cropped = Bitmap.createBitmap(tmp, 0, 0, capWidth, capHeight)
-                tmp.recycle()
-                cropped
+            if (plane.pixelStride != 4 || img.width * img.height != out.size) return false
+            val src = plane.buffer.order(ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+            if (plane.rowStride == img.width * 4) {
+                src.get(out)
+            } else {
+                for (row in 0 until img.height) {
+                    src.position(row * plane.rowStride / 4)
+                    src.get(out, row * img.width, img.width)
+                }
             }
-        } catch (_: Throwable) {
-            null
+            true
+        } catch (_: IllegalStateException) {
+            false
         } finally {
             img.close()
         }
