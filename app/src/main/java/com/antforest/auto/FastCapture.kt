@@ -58,7 +58,18 @@ object FastCapture {
     }
 
     internal fun onAuthResult(ctx: Context, resultCode: Int, data: Intent?) {
-        val ok = if (resultCode == Activity.RESULT_OK && data != null) {
+        if (resultCode == Activity.RESULT_OK && data != null) {
+            // Android 14/15 必须先将前台服务升级为 FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION 再调用 getMediaProjection
+            KeepAliveService.upgradeForMediaProjection(ctx, resultCode, data)
+        } else {
+            AppLog.w("FastCapture: 截屏授权未通过 resultCode=$resultCode")
+            pendingAuth?.complete(false)
+            pendingAuth = null
+        }
+    }
+
+    internal fun initInForegroundService(ctx: Context, resultCode: Int, data: Intent?) {
+        val ok = if (data != null) {
             runCatching {
                 val mgr = ctx.getSystemService(MediaProjectionManager::class.java)
                 val mp = mgr.getMediaProjection(resultCode, data) ?: return@runCatching false
@@ -68,10 +79,7 @@ object FastCapture {
                 AppLog.e("FastCapture: 创建 MediaProjection 失败", it)
                 false
             }
-        } else {
-            AppLog.w("FastCapture: 截屏授权未通过 resultCode=$resultCode")
-            false
-        }
+        } else false
         pendingAuth?.complete(ok)
         pendingAuth = null
     }

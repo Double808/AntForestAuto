@@ -79,33 +79,41 @@ class AutoService : AccessibilityService() {
             if (!accepted && cont.isActive) cont.resume(false)
         }
 
-    // ---------------- 截屏（Android 11+，零弹窗，系统限频约 1 次/秒） ----------------
+    // ---------------- 截屏（Android 11+，零弹窗，系统限频约 1 次/秒，内置节流防 errorCode=3） ----------------
 
-    suspend fun screenshot(): Bitmap? = suspendCancellableCoroutine { cont ->
-        try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
-                override fun onSuccess(result: ScreenshotResult) {
-                    val bmp = try {
-                        val hb = result.hardwareBuffer
-                        val hw = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
-                        val copy = hw?.copy(Bitmap.Config.RGB_565, false)
-                        hw?.recycle()
-                        hb.close()
-                        copy
-                    } catch (t: Throwable) {
-                        AppLog.e("截图转换失败", t); null
+    @Volatile
+    private var lastShotMs = 0L
+
+    suspend fun screenshot(): Bitmap? {
+        val wait = 1050L - (System.currentTimeMillis() - lastShotMs)
+        if (wait > 0) kotlinx.coroutines.delay(wait)
+        lastShotMs = System.currentTimeMillis()
+        return suspendCancellableCoroutine { cont ->
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(result: ScreenshotResult) {
+                        val bmp = try {
+                            val hb = result.hardwareBuffer
+                            val hw = Bitmap.wrapHardwareBuffer(hb, result.colorSpace)
+                            val copy = hw?.copy(Bitmap.Config.RGB_565, false)
+                            hw?.recycle()
+                            hb.close()
+                            copy
+                        } catch (t: Throwable) {
+                            AppLog.e("截图转换失败", t); null
+                        }
+                        if (cont.isActive) cont.resume(bmp)
                     }
-                    if (cont.isActive) cont.resume(bmp)
-                }
 
-                override fun onFailure(errorCode: Int) {
-                    AppLog.w("截图失败 errorCode=$errorCode")
-                    if (cont.isActive) cont.resume(null)
-                }
-            })
-        } catch (t: Throwable) {
-            AppLog.e("takeScreenshot 异常", t)
-            if (cont.isActive) cont.resume(null)
+                    override fun onFailure(errorCode: Int) {
+                        AppLog.w("截图失败 errorCode=$errorCode")
+                        if (cont.isActive) cont.resume(null)
+                    }
+                })
+            } catch (t: Throwable) {
+                AppLog.e("takeScreenshot 异常", t)
+                if (cont.isActive) cont.resume(null)
+            }
         }
     }
 

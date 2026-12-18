@@ -59,20 +59,27 @@ object Scheduler {
 class KeepAliveService : Service() {
     companion object {
         const val ACTION_RUN = "com.antforest.auto.RUN"
+        const val ACTION_MEDIA_PROJECTION = "com.antforest.auto.MEDIA_PROJECTION"
         private const val CH = "keepalive"
 
         fun start(ctx: Context) = runCatching {
             ctx.startForegroundService(Intent(ctx, KeepAliveService::class.java))
         }.onFailure { AppLog.w("启动前台服务失败: ${it.message}") }
+
+        fun upgradeForMediaProjection(ctx: Context, resultCode: Int, data: Intent) = runCatching {
+            ctx.startForegroundService(
+                Intent(ctx, KeepAliveService::class.java)
+                    .setAction(ACTION_MEDIA_PROJECTION)
+                    .putExtra("rc", resultCode)
+                    .putExtra("data", data)
+            )
+        }.onFailure { AppLog.e("升级 MediaProjection 前台服务失败", it) }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH, "后台常驻", NotificationManager.IMPORTANCE_LOW))
-        val n = Notification.Builder(this, CH)
+    private fun buildNotification(): Notification =
+        Notification.Builder(this, CH)
             .setContentTitle("森林助手运行中")
             .setContentText("等待下一次定时任务")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
@@ -81,14 +88,31 @@ class KeepAliveService : Service() {
                 PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             )
             .build()
-        startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+
+    override fun onCreate() {
+        super.onCreate()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH, "后台常驻", NotificationManager.IMPORTANCE_LOW))
+        startForeground(1, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         AppLog.i("前台保活服务已启动")
     }
 
+    @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_RUN) {
-            val task = intent.getStringExtra("task") ?: "m1_probe"
-            TaskRunner.launch(this, task, intent.getStringExtra("source") ?: "service")
+        when (intent?.action) {
+            ACTION_RUN -> {
+                val task = intent.getStringExtra("task") ?: "m1_probe"
+                TaskRunner.launch(this, task, intent.getStringExtra("source") ?: "service")
+            }
+            ACTION_MEDIA_PROJECTION -> {
+                startForeground(
+                    1, buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                )
+                val rc = intent.getIntExtra("rc", 0)
+                val data = intent.getParcelableExtra<Intent>("data")
+                FastCapture.initInForegroundService(this, rc, data)
+            }
         }
         return START_STICKY
     }

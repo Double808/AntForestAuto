@@ -65,6 +65,8 @@
             android:name=".CapturePermActivity"
             android:excludeFromRecents="true"
             android:exported="false"
+            android:launchMode="singleInstance"
+            android:taskAffinity=".cap"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <service
