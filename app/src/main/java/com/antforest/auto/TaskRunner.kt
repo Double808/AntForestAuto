@@ -1,0 +1,246 @@
+package com.antforest.auto
+
+import android.content.Context
+import android.graphics.Bitmap
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeout
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** 任务执行器：单飞（同一时间只跑一个任务）+ 总超时看门狗。 */
+object TaskRunner {
+    private val mutex = Mutex()
+    private val stamp get() = SimpleDateFormat("MMdd_HHmmss", Locale.CHINA).format(Date())
+
+    fun launch(ctx: Context, task: String, source: String) =
+        App.scope.launch { run(ctx.applicationContext, task, source) }
+
+    suspend fun run(ctx: Context, task: String, source: String) {
+        if (!mutex.tryLock()) {
+            AppLog.w("任务 [$task] 被忽略：已有任务在执行")
+            return
+        }
+        val t0 = System.currentTimeMillis()
+        KeepAliveService.start(ctx)
+        AppLog.i("===== 任务开始 [$task] 来源=$source =====")
+        try {
+            withTimeout(6 * 60_000L) {
+                when (task) {
+                    "morning_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, lockAfter = source == "alarm")
+                    "force_relogin_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, lockAfter = false, forceRelogin = true)
+                    "countdown_snipe" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, lockAfter = source == "alarm")
+                    "collect_own" -> runForestRoutine(ctx, steal = false, scanCountdowns = false, lockAfter = false)
+                    "scan_countdowns" -> runForestRoutine(ctx, steal = false, scanCountdowns = true, lockAfter = false, collectOwn = false)
+                    "m1_probe" -> m1Probe(ctx)
+                    "dump" -> dumpCurrent(ctx, "manual")
+                    "wake_only" -> wakeOnly(ctx)
+                    else -> AppLog.w("未知任务: $task")
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            AppLog.e("看门狗: 任务 [$task] 超时被终止")
+        } catch (t: Throwable) {
+            AppLog.e("任务 [$task] 异常", t)
+        } finally {
+            if (task == "morning_collect") Scheduler.scheduleNextMorning(ctx)
+            AppLog.i("===== 任务结束 [$task] 耗时 ${System.currentTimeMillis() - t0}ms =====")
+            mutex.unlock()
+        }
+    }
+
+    /** 打开蚂蚁森林主页，自动处理掉线重登 / 主力机避让 / 验证熔断。返回是否成功进入自己森林。 */
+    private suspend fun openOwnForest(
+        ctx: Context,
+        svc: AutoService,
+        forceRelogin: Boolean = false
+    ): Pair<Boolean, List<String>> {
+        ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+        AppLog.i("已通过前台跳板发送 Scheme 直达蚂蚁森林")
+
+        val tLaunch = System.currentTimeMillis()
+        var state = PageState.NOT_ALIPAY
+        var last: PageState? = null
+        var texts: List<String> = emptyList()
+
+        while (System.currentTimeMillis() - tLaunch < 22_000L) {
+            delay(800)
+            val pkg = svc.activePackage()
+            texts = svc.collectTexts(AlipayPage.PKG)
+            state = AlipayPage.classify(pkg, texts)
+            if (state != last) {
+                AppLog.i("页面: +${System.currentTimeMillis() - tLaunch}ms pkg=$pkg state=$state 文字数=${texts.size}")
+                last = state
+            }
+            if (state == PageState.FOREST || state == PageState.KICKED ||
+                state == PageState.LOGIN || state == PageState.VERIFY
+            ) break
+        }
+
+        if (state == PageState.KICKED || state == PageState.LOGIN || state == PageState.VERIFY) {
+            val decision = if (forceRelogin && state != PageState.VERIFY) {
+                AppLog.i("AuthGuard: 强制测试重登模式 (state=$state)")
+                AuthGuard.Decision.RELOGIN
+            } else {
+                AuthGuard.decide(ctx, state)
+            }
+            when (decision) {
+                AuthGuard.Decision.RELOGIN -> {
+                    val ok = AuthGuard.attemptRelogin(ctx, svc)
+                    if (!ok) return false to emptyList()
+                    // 重登成功后重新直达蚂蚁森林（给足加载时间）
+                    ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+                    val t2 = System.currentTimeMillis()
+                    while (System.currentTimeMillis() - t2 < 18_000L) {
+                        delay(800)
+                        texts = svc.collectTexts(AlipayPage.PKG)
+                        state = AlipayPage.classify(svc.activePackage(), texts)
+                        if (state == PageState.FOREST || state == PageState.VERIFY) break
+                    }
+                }
+                AuthGuard.Decision.SKIP_YIELD_TO_MAIN_PHONE -> {
+                    AppLog.i("当前不在安全重登窗口，让位主力机，本次跳过")
+                    return false to emptyList()
+                }
+                AuthGuard.Decision.ABORT_VERIFY -> {
+                    AppLog.w("安全验证熔断，本次跳过")
+                    return false to emptyList()
+                }
+                AuthGuard.Decision.CONTINUE -> Unit
+            }
+        }
+
+        if (state != PageState.FOREST) {
+            AppLog.w("未能进入蚂蚁森林 (state=$state)")
+            dumpCurrent(ctx, "open_fail_${state.name.lowercase()}")
+            return false to texts
+        }
+
+        // 等 Canvas 能量球动画落稳
+        Human.sleep(1800, 2400)
+        texts = svc.collectTexts(AlipayPage.PKG)
+        return true to texts
+    }
+
+    /** M2 完整收割流程：收自己 → 偷好友（含双击卡二次收取） → 扫好友倒计时并预约下次蹲点。 */
+    private suspend fun runForestRoutine(
+        ctx: Context,
+        steal: Boolean,
+        scanCountdowns: Boolean,
+        lockAfter: Boolean,
+        collectOwn: Boolean = true,
+        forceRelogin: Boolean = false
+    ) {
+        val svc = AutoService.instance ?: run {
+            AppLog.e("无障碍服务未连接，终止"); return
+        }
+        val wl = DeviceCtl.acquireScreen(ctx, 5 * 60_000L)
+        try {
+            delay(500)
+            if (!DeviceCtl.ensureUnlocked(ctx, svc)) return
+            DeviceCtl.waitNetwork(ctx, 15_000)
+
+            val (entered, ownTexts) = openOwnForest(ctx, svc, forceRelogin = forceRelogin)
+            if (!entered) return
+
+            val doubleClick = CollectEngine.detectDoubleClickActive(ctx, ownTexts)
+            AppLog.i("双击卡状态: active=$doubleClick (模式=${Config.doubleClickMode(ctx)})")
+
+            var ownClicks = 0
+            if (collectOwn) {
+                ownClicks = CollectEngine.collectCurrentForest(svc, isFriend = false, doubleClick = false)
+                AppLog.i("自己森林收取完成: 点击 $ownClicks 次")
+            }
+
+            var friendVisits = 0
+            var friendClicks = 0
+            var aborted = false
+            if (steal) {
+                val (v, c, ab) = CollectEngine.stealFriends(ctx, svc, doubleClickHint = doubleClick)
+                friendVisits = v
+                friendClicks = c
+                aborted = ab
+                AppLog.i("好友偷取汇总: 访问 $v 位好友，共点击 $c 次，验证中断=$ab")
+            }
+
+            var cdFound = 0
+            if (scanCountdowns && !aborted) {
+                // 重新直达自己森林主页，保证从顶部开始往下滑进入排行榜
+                if (steal && friendVisits > 0) {
+                    val (reEntered, _) = openOwnForest(ctx, svc)
+                    if (!reEntered) return
+                }
+                cdFound = CollectEngine.scanFriendCountdowns(ctx, svc)
+            }
+
+            AppLog.i("本次战报: 自己点击=$ownClicks 好友数=$friendVisits 好友点击=$friendClicks 倒计时=$cdFound 双击卡=$doubleClick")
+            Human.sleep(600, 900)
+            svc.home()
+            delay(600)
+        } finally {
+            if (wl.isHeld) wl.release()
+            if (lockAfter) {
+                delay(300)
+                val ok = AutoService.instance?.lockScreen() ?: false
+                AppLog.i("息屏: performGlobalAction(LOCK_SCREEN)=$ok")
+            }
+        }
+    }
+
+    /** M1 底座全链路探针（保留用于诊断）。 */
+    private suspend fun m1Probe(ctx: Context) {
+        val svc = AutoService.instance ?: run {
+            AppLog.e("无障碍服务未连接，终止"); return
+        }
+        AppLog.i("初始: 亮屏=${DeviceCtl.isInteractive(ctx)} 锁屏=${DeviceCtl.isKeyguardLocked(ctx)} 安全锁=${DeviceCtl.isDeviceSecure(ctx)}")
+        val wl = DeviceCtl.acquireScreen(ctx, 3 * 60_000L)
+        try {
+            delay(600)
+            if (!DeviceCtl.ensureUnlocked(ctx, svc)) return
+            DeviceCtl.waitNetwork(ctx, 15_000)
+            val (_, texts) = openOwnForest(ctx, svc)
+            val state = AlipayPage.classify(svc.activePackage(), texts)
+            AppLog.i("最终页面: $state, 前 30 条文字: ${texts.take(30).joinToString(" | ")}")
+            dumpCurrent(ctx, "m1_${state.name.lowercase()}")
+            delay(800)
+            svc.home()
+            delay(600)
+        } finally {
+            if (wl.isHeld) wl.release()
+            delay(300)
+            AppLog.i("息屏: performGlobalAction(LOCK_SCREEN)=${AutoService.instance?.lockScreen()}")
+        }
+    }
+
+    private suspend fun wakeOnly(ctx: Context) {
+        val wl = DeviceCtl.acquireScreen(ctx, 60_000L)
+        try {
+            delay(600)
+            DeviceCtl.ensureUnlocked(ctx, AutoService.instance)
+            delay(3000)
+        } finally {
+            if (wl.isHeld) wl.release()
+            AutoService.instance?.lockScreen()
+        }
+    }
+
+    /** 保存截图 + 控件树到 filesDir/dumps/ 。 */
+    suspend fun dumpCurrent(ctx: Context, tag: String) {
+        val svc = AutoService.instance ?: run { AppLog.e("dump: 无障碍未连接"); return }
+        val dir = File(ctx.filesDir, "dumps").apply { mkdirs() }
+        val base = "${stamp}_$tag"
+        val t = System.currentTimeMillis()
+        val bmp = svc.screenshot()
+        if (bmp != null) {
+            File(dir, "$base.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            AppLog.i("dump: 截图 ${bmp.width}x${bmp.height} 耗时 ${System.currentTimeMillis() - t}ms → $base.png")
+            bmp.recycle()
+        }
+        File(dir, "$base.tree.txt").writeText(svc.dumpTree(3000))
+        AppLog.i("dump: 控件树 → $base.tree.txt")
+    }
+}

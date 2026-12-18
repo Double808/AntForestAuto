@@ -1,0 +1,104 @@
+package com.antforest.auto
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.IBinder
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
+import kotlin.random.Random
+
+/** 精准定时：setAlarmClock（Doze 下也准点，且豁免后台启动前台服务限制）。 */
+object Scheduler {
+    fun scheduleOnce(ctx: Context, atMillis: Long, task: String) {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val run = PendingIntent.getForegroundService(
+            ctx, task.hashCode(),
+            Intent(ctx, KeepAliveService::class.java)
+                .setAction(KeepAliveService.ACTION_RUN)
+                .putExtra("task", task)
+                .putExtra("source", "alarm"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val show = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        am.setAlarmClock(AlarmManager.AlarmClockInfo(atMillis, show), run)
+        AppLog.i("已预约任务 [$task] @ ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(atMillis))} (canExact=${am.canScheduleExactAlarms()})")
+    }
+
+    /** 预约下一次每日早间全量收割（叠加 0~4 分钟随机抖动防固定时间指纹）。 */
+    fun scheduleNextMorning(ctx: Context) {
+        if (!Config.morningEnabled(ctx)) return
+        val targetTime = runCatching { LocalTime.parse(Config.morningTime(ctx)) }
+            .getOrElse { LocalTime.of(7, 5) }
+        val jitterSec = Random.nextLong(0, 240)
+        val now = LocalDateTime.now()
+        var next = LocalDateTime.of(LocalDate.now(), targetTime).plusSeconds(jitterSec)
+        if (!next.isAfter(now.plusMinutes(1))) {
+            next = next.plusDays(1)
+        }
+        val atMillis = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        scheduleOnce(ctx, atMillis, "morning_collect")
+    }
+}
+
+/** 前台常驻服务：保活 + 承载定时任务执行。 */
+class KeepAliveService : Service() {
+    companion object {
+        const val ACTION_RUN = "com.antforest.auto.RUN"
+        private const val CH = "keepalive"
+
+        fun start(ctx: Context) = runCatching {
+            ctx.startForegroundService(Intent(ctx, KeepAliveService::class.java))
+        }.onFailure { AppLog.w("启动前台服务失败: ${it.message}") }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH, "后台常驻", NotificationManager.IMPORTANCE_LOW))
+        val n = Notification.Builder(this, CH)
+            .setContentTitle("森林助手运行中")
+            .setContentText("等待下一次定时任务")
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setOngoing(true)
+            .setContentIntent(
+                PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            )
+            .build()
+        startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        AppLog.i("前台保活服务已启动")
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_RUN) {
+            val task = intent.getStringExtra("task") ?: "m1_probe"
+            TaskRunner.launch(this, task, intent.getStringExtra("source") ?: "service")
+        }
+        return START_STICKY
+    }
+}
+
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        AppLog.i("BootReceiver: ${intent.action}")
+        KeepAliveService.start(ctx)
+        Scheduler.scheduleNextMorning(ctx)
+        CountdownStore.scheduleNextSnipe(ctx)
+    }
+}

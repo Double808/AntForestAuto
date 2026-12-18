@@ -1,0 +1,401 @@
+package com.antforest.auto
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Rect
+import kotlin.math.abs
+
+/**
+ * M2 核心收割引擎（基于红米 Note 12 Turbo 真机实测校准）：
+ * 1) 收自己森林能量（严格限定天空 ROI y∈[0.19, 0.35]，杜绝误触 1v1 挑战与 1t 徽章）
+ * 2) 偷好友能量：
+ *    - 优先识别右侧黄色「一键收」按钮（双击卡生效时点 2 次即可收完整个好友！）
+ *    - 若页面无「一键收」，自动降级逐球收取（同样支持双击卡 2 轮）
+ *    - 通过顶部标题栏校验是否在好友森林（"xxx的蚂蚁森林"），误入其他页立刻返回恢复
+ *    - 自动采集好友树上「还剩 MM:SS」未成熟能量球倒计时入队
+ *    - 切下一位好友：优先点「找能量」，若在逛一逛模式则「上划找更多能量」
+ * 3) 好友排行榜倒计时扫描 → 写入 CountdownStore 并自动预约精准蹲点
+ */
+object CollectEngine {
+
+    private val HOUR_MIN_RE = Regex("(\\d+)\\s*小时\\s*(\\d+)?\\s*分?")
+    private val MIN_RE = Regex("(\\d+)\\s*(?:分钟|分|’|')")
+    private val MM_SS_RE = Regex("(\\d{1,2})\\s*[:：]\\s*(\\d{2})")
+    private val SEC_RE = Regex("(\\d+)\\s*秒")
+
+    fun parseCountdownMillis(text: String): Long? {
+        val clean = text.replace(" ", "")
+        if (clean.contains("过期") || clean.contains("天")) return null
+        // 优先匹配 "还剩 18:36" 或 "03:45"（忽略 3 段式的 HH:MM:SS 长倒计时如 17:35:54）
+        if (clean.count { it == ':' || it == '：' } == 1) {
+            MM_SS_RE.find(clean)?.let { m ->
+                val min = m.groupValues[1].toLongOrNull() ?: return null
+                val sec = m.groupValues[2].toLongOrNull() ?: return null
+                if (min in 0..90 && sec in 0..59 && (min > 0 || sec >= 5)) {
+                    return (min * 60 + sec) * 1000L
+                }
+            }
+        }
+        HOUR_MIN_RE.find(clean)?.let { m ->
+            val h = m.groupValues[1].toLongOrNull() ?: return null
+            val min = m.groupValues[2].toLongOrNull() ?: 0L
+            if (h in 0..24 && min in 0..59) return (h * 60 + min) * 60_000L
+        }
+        MIN_RE.find(clean)?.let { m ->
+            val min = m.groupValues[1].toLongOrNull() ?: return null
+            if (min in 1..600) return min * 60_000L
+        }
+        SEC_RE.find(clean)?.let { m ->
+            val sec = m.groupValues[1].toLongOrNull() ?: return null
+            if (sec in 5..180) return sec * 1000L
+        }
+        return null
+    }
+
+    /** 读取顶部导航栏标题（如 "蚂蚁森林" 或 "李壮壮的蚂蚁森林"）。 */
+    fun readPageTitle(svc: AutoService): String {
+        val node = svc.findNode(AlipayPage.PKG) { n ->
+            n.viewIdResourceName?.endsWith(":id/textView_title") == true &&
+                !n.text.isNullOrBlank()
+        }
+        return node?.first?.text?.toString()?.trim() ?: ""
+    }
+
+    /** 检测当前是否开启了双击卡（支持 AUTO 自动感知 / ON 强制 / OFF 关闭）。 */
+    fun detectDoubleClickActive(ctx: Context, texts: List<String>): Boolean {
+        return when (Config.doubleClickMode(ctx)) {
+            "ON" -> true
+            "OFF" -> false
+            else -> texts.any { it.contains("双击卡") && !it.contains("已过期") }
+        }
+    }
+
+    /** 收取自己森林的能量球（最多 2 轮确认收净）。 */
+    suspend fun collectCurrentForest(
+        svc: AutoService,
+        isFriend: Boolean,
+        doubleClick: Boolean
+    ): Int {
+        val maxRounds = if (isFriend && doubleClick) 2 else 2
+        var totalClicks = 0
+
+        for (round in 1..maxRounds) {
+            val bmp = svc.screenshot() ?: break
+            val balls = try {
+                Vision.findEnergyBalls(bmp)
+            } finally {
+                bmp.recycle()
+            }
+
+            if (balls.isEmpty()) {
+                if (round == 1) AppLog.i("${if (isFriend) "好友" else "自己"}森林: 未检测到可收能量球")
+                break
+            }
+
+            AppLog.i(
+                "${if (isFriend) "好友" else "自己"}森林 第${round}轮: 发现 ${balls.size} 颗球 " +
+                    balls.joinToString(", ") { "${it.label}(${it.x.toInt()},${it.y.toInt()})" }
+            )
+
+            for (ball in balls) {
+                Human.tap(svc, ball.x, ball.y, jitterPx = 10f)
+                totalClicks++
+                Human.sleep(230, 420)
+            }
+
+            if (round < maxRounds) {
+                Human.sleep(950L, 1250L)
+            }
+        }
+        return totalClicks
+    }
+
+    /**
+     * 好友森林专属高效收取：
+     * 1) 顺手采集该好友树上「还剩 MM:SS」倒计时球写入 CountdownStore
+     * 2) 优先识别右侧黄色「一键收」按钮（位于 1v1 挑战下方 y∈[0.48, 0.68]）：
+     *    - 非双击卡：点 1 次
+     *    - 双击卡生效：点 1 次 → 等 900~1200ms → 再点第 2 次，2 次点完收净全部能量！
+     * 3) 若该页未展示「一键收」，自动降级为天空区逐球收取。
+     */
+    private suspend fun collectFriendForestSmart(
+        ctx: Context,
+        svc: AutoService,
+        friendName: String,
+        doubleClick: Boolean
+    ): Pair<Int, Int> {
+        val bmp = svc.screenshot() ?: return 0 to 0
+        val w = bmp.width
+        val h = bmp.height
+        var oneKeyBtn: Rect? = null
+        var countdownsHarvested = 0
+
+        try {
+            // A) 顺手扫描树冠天空区的「还剩 MM:SS」未成熟倒计时球
+            val skyOcr = Vision.ocr(bmp, Rect((w * 0.06f).toInt(), (h * 0.19f).toInt(), (w * 0.94f).toInt(), (h * 0.36f).toInt()))
+            val now = System.currentTimeMillis()
+            val cdEntries = ArrayList<CountdownEntry>()
+            for (item in skyOcr) {
+                if (!item.text.contains("还剩") && !item.text.contains(":")) continue
+                val ms = parseCountdownMillis(item.text) ?: continue
+                cdEntries += CountdownEntry(friendName, now + ms, item.text, now)
+            }
+            if (cdEntries.isNotEmpty()) {
+                val earliest = cdEntries.minBy { it.matureAtMillis }
+                CountdownStore.upsertAll(ctx, listOf(earliest))
+                countdownsHarvested = 1
+                AppLog.i("好友 [$friendName] 树上发现倒计时: ${earliest.rawText} → ${earliest.formatTime()}")
+            }
+
+            // B) 识别右侧「一键收」按钮（实测位于 x∈[0.65, 1.0], y∈[0.48, 0.66]，避开上方 1v1 挑战 y≈0.41）
+            val rightRoi = Rect((w * 0.65f).toInt(), (h * 0.48f).toInt(), w, (h * 0.68f).toInt())
+            val rightOcr = Vision.ocr(bmp, rightRoi)
+            oneKeyBtn = Vision.findOcr(rightOcr, "一键收", "一键收取")?.bounds
+        } finally {
+            bmp.recycle()
+        }
+
+        if (oneKeyBtn != null) {
+            AppLog.i("好友 [$friendName] 命中「一键收」@ ${oneKeyBtn.toShortString()}，执行${if (doubleClick) "2次(双击卡)" else "1次"}收取")
+            Human.tapRect(svc, oneKeyBtn)
+            var clicks = 1
+            if (doubleClick) {
+                Human.sleep(900, 1150)
+                Human.tapRect(svc, oneKeyBtn)
+                clicks++
+                AppLog.i("好友 [$friendName] 双击卡第2次「一键收」完成")
+            }
+            return clicks to countdownsHarvested
+        }
+
+        // 降级：该页没有「一键收」按钮时，走天空区逐球收取
+        AppLog.i("好友 [$friendName] 未见「一键收」，降级逐球收取")
+        val clicks = collectCurrentForest(svc, isFriend = true, doubleClick = doubleClick)
+        return clicks to countdownsHarvested
+    }
+
+    /** 从自己森林点「找能量 >」进入第一个可偷好友。 */
+    private suspend fun enterFirstFriendFromOwn(svc: AutoService): Boolean {
+        val bmp = svc.screenshot() ?: return false
+        val w = bmp.width
+        val h = bmp.height
+        return try {
+            // 自己森林首页「找能量 >」位于 y∈[0.58, 0.72] 右侧（实测约 (920, 1570)）
+            val roi = Rect((w * 0.55f).toInt(), (h * 0.56f).toInt(), w, (h * 0.75f).toInt())
+            val hit = Vision.findOcr(Vision.ocr(bmp, roi), "找能量")
+            if (hit != null) {
+                AppLog.i("首页点击「${hit.text}」@ ${hit.bounds.toShortString()}")
+                Human.tapRect(svc, hit.bounds)
+            } else {
+                val pt = Vision.pt(w, h, 0.85f, 0.655f)
+                AppLog.i("首页比例兜底点击「找能量」(${pt.x.toInt()},${pt.y.toInt()})")
+                Human.tap(svc, pt.x, pt.y)
+            }
+            true
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /** 在好友页切换到下一位好友：优先找「找能量/逛一逛」按钮，否则执行「上划找更多能量」。 */
+    private suspend fun goToNextFriend(svc: AutoService): Boolean {
+        val bmp = svc.screenshot() ?: return false
+        val w = bmp.width
+        val h = bmp.height
+        return try {
+            // 检查是否已无更多好友
+            val midOcr = Vision.ocr(bmp, Rect(0, (h * 0.35f).toInt(), w, (h * 0.96f).toInt()))
+            if (midOcr.any { it.text.contains("没有更多") || it.text.contains("能量已被收完") || it.text.contains("返回我的森林") }) {
+                AppLog.i("检测到没有更多可收好友")
+                return false
+            }
+            // 若底部有「上划找更多能量」，直接上划切换（支付宝最新版逛一逛模式）
+            if (midOcr.any { it.text.contains("上划找更多") || it.text.contains("上滑找更多") }) {
+                AppLog.i("上划切换下一位好友")
+                Human.swipe(svc, w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f, 280, 420)
+                return true
+            }
+            // 否则查找右侧「找能量」按钮
+            val findBtn = Vision.findOcr(midOcr.filter { it.bounds.left > w * 0.5f }, "找能量", "再逛", "逛一逛")
+            if (findBtn != null) {
+                AppLog.i("点击「${findBtn.text}」@ ${findBtn.bounds.toShortString()}")
+                Human.tapRect(svc, findBtn.bounds)
+                return true
+            }
+            // 最后兜底上划
+            AppLog.i("兜底上划切换下一位好友")
+            Human.swipe(svc, w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f, 280, 420)
+            true
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    /** 连续偷取好友能量（含「一键收 × 2」双击卡支持、标题栏防跑偏自愈、树上倒计时顺手采集）。 */
+    suspend fun stealFriends(
+        ctx: Context,
+        svc: AutoService,
+        doubleClickHint: Boolean,
+        maxFriends: Int = 25
+    ): Triple<Int, Int, Boolean> {
+        var visits = 0
+        var clicks = 0
+        var doubleClick = doubleClickHint
+        var lastFriendTitle = ""
+        var sameFriendCount = 0
+
+        if (!enterFirstFriendFromOwn(svc)) return Triple(0, 0, false)
+        Human.sleep(2000, 2700)
+
+        for (step in 1..maxFriends) {
+            val texts = svc.collectTexts(AlipayPage.PKG)
+            val state = AlipayPage.classify(svc.activePackage(), texts)
+            if (state == PageState.VERIFY) {
+                AppLog.w("偷好友中断：检测到安全验证")
+                AuthGuard.markVerifyCooldown(ctx)
+                return Triple(visits, clicks, true)
+            }
+            if (state != PageState.FOREST && state != PageState.ALIPAY_OTHER) {
+                AppLog.w("偷好友中断：离开支付宝 ($state)")
+                break
+            }
+
+            val title = readPageTitle(svc)
+            // 若回到自己森林（标题为 "蚂蚁森林" 且含森林广场），说明已逛完一圈
+            if (title == "蚂蚁森林" && texts.any { it.contains("森林广场") }) {
+                AppLog.i("已回到自己森林，结束偷取")
+                break
+            }
+
+            // 防跑偏校验：如果不是好友森林页（如误点进 1v1 挑战/神奇海洋/证书页），立刻返回恢复
+            if (title.isNotEmpty() && !title.endsWith("的蚂蚁森林")) {
+                AppLog.w("检测到跑偏页面 [title=$title]，执行返回恢复")
+                svc.back()
+                Human.sleep(1200, 1600)
+                val recoveredTitle = readPageTitle(svc)
+                if (!recoveredTitle.endsWith("的蚂蚁森林")) {
+                    AppLog.w("返回后仍不在好友页 [title=$recoveredTitle]，结束本轮偷取")
+                    break
+                }
+            }
+
+            val curTitle = readPageTitle(svc).ifEmpty { "好友#$step" }
+            val friendName = curTitle.removeSuffix("的蚂蚁森林")
+
+            // 防原地死循环：连续 2 次停在同一个好友则判定已无更多可偷好友
+            if (curTitle == lastFriendTitle) {
+                sameFriendCount++
+                if (sameFriendCount >= 1) {
+                    AppLog.i("连续停留在 [$friendName]，判定已无更多可偷好友，结束偷取")
+                    break
+                }
+            } else {
+                lastFriendTitle = curTitle
+                sameFriendCount = 0
+            }
+
+            if (!doubleClick && texts.any { it.contains("双击") }) {
+                doubleClick = true
+                AppLog.i("好友页检测到双击卡生效")
+            }
+
+            visits++
+            val (c, _) = collectFriendForestSmart(ctx, svc, friendName, doubleClick)
+            clicks += c
+            AppLog.i("好友 #$visits [$friendName] 完成: 点击 $c 次 (双击卡=$doubleClick)")
+
+            Human.sleep(450, 750)
+            if (!goToNextFriend(svc)) break
+            Human.sleep(2000, 2700)
+        }
+
+        // 若偷好友过程中顺手采集到了树上倒计时，立刻更新预约闹钟
+        CountdownStore.scheduleNextSnipe(ctx)
+        return Triple(visits, clicks, false)
+    }
+
+    /**
+     * 扫描自己森林下方「好友排行榜」中的倒计时，写入 CountdownStore 并预约下一次精准蹲点。
+     */
+    suspend fun scanFriendCountdowns(
+        ctx: Context,
+        svc: AutoService,
+        maxScrolls: Int = 7
+    ): Int {
+        val dm = ctx.resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val found = ArrayList<CountdownEntry>()
+        val now = System.currentTimeMillis()
+
+        // 先向下滑 2 屏进入排行榜区域
+        repeat(2) {
+            Human.swipe(svc, w * 0.5f, h * 0.78f, w * 0.5f, h * 0.24f)
+            Human.sleep(900, 1250)
+        }
+
+        // 点进「查看更多好友 >」展开完整排行榜
+        val moreNode = svc.findNode(AlipayPage.PKG) { n ->
+            val t = n.text?.toString() ?: ""
+            t.contains("查看更多好友") || t.contains("查看全部好友")
+        }
+        if (moreNode != null && moreNode.second.height() > 10 && moreNode.second.top in 150..(h * 0.94f).toInt()) {
+            AppLog.i("点击「查看更多好友」")
+            Human.tapRect(svc, moreNode.second)
+            Human.sleep(1600, 2100)
+        }
+
+        for (page in 1..maxScrolls) {
+            val bmp = svc.screenshot() ?: break
+            val items = try {
+                Vision.ocr(bmp, Rect(0, (h * 0.12f).toInt(), bmp.width, (h * 0.94f).toInt()))
+            } finally {
+                bmp.recycle()
+            }
+
+            for (item in items) {
+                val ms = parseCountdownMillis(item.text) ?: continue
+                val cy = item.bounds.exactCenterY()
+                val nameItem = items
+                    .filter { other ->
+                        other !== item &&
+                            abs(other.bounds.exactCenterY() - cy) < 55f &&
+                            other.bounds.left < item.bounds.left &&
+                            other.bounds.left > w * 0.15f &&
+                            other.bounds.left < w * 0.65f &&
+                            !other.text.endsWith("g") &&
+                            !other.text.endsWith("kg") &&
+                            !other.text.contains("证书") &&
+                            other.text.length in 1..16
+                    }
+                    .minByOrNull { abs(it.bounds.exactCenterY() - cy) }
+
+                val friendName = nameItem?.text ?: "好友@${page}_${cy.toInt()}"
+                val entry = CountdownEntry(
+                    friendName = friendName,
+                    matureAtMillis = now + ms,
+                    rawText = item.text,
+                    scannedAtMillis = now
+                )
+                found += entry
+                AppLog.i("排行榜倒计时: [$friendName] ${item.text} → ${entry.formatTime()}")
+            }
+
+            if (items.any { it.text.contains("没有更多了") || it.text.contains("到底了") }) {
+                AppLog.i("排行榜已滑到底部")
+                break
+            }
+
+            Human.swipe(svc, w * 0.5f, h * 0.80f, w * 0.5f, h * 0.25f)
+            Human.sleep(900, 1250)
+        }
+
+        if (found.isNotEmpty()) {
+            CountdownStore.upsertAll(ctx, found)
+            CountdownStore.scheduleNextSnipe(ctx)
+        } else {
+            AppLog.i("本次排行榜扫描未发现即将成熟的好友倒计时")
+        }
+        return found.size
+    }
+}

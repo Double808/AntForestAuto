@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">森林助手</string>
+    <string name="a11y_label">森林助手 · 自动执行</string>
+    <string name="a11y_desc">用于在本机自动执行蚂蚁森林的定时任务：识别页面、模拟点击、截屏与息屏。所有数据仅保存在本机。</string>
+</resources>
