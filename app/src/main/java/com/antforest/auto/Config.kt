@@ -42,6 +42,28 @@ object Config {
     fun setVerifyCooldownUntil(ctx: Context, untilMillis: Long) =
         sp(ctx).edit().putLong("verify_cooldown_until", untilMillis).apply()
 
+    /** M3 活动开关与能量雨互助好友昵称。 */
+    fun energyRainEnabled(ctx: Context) = sp(ctx).getBoolean("m3_rain", true)
+    fun whackMoleEnabled(ctx: Context) = sp(ctx).getBoolean("m3_mole", true)
+    fun patrolEnabled(ctx: Context) = sp(ctx).getBoolean("m3_patrol", true)
+    fun dailyRewardsEnabled(ctx: Context) = sp(ctx).getBoolean("m3_rewards", true)
+    fun energyRainFriend(ctx: Context) = sp(ctx).getString("m3_rain_friend", "")!!
+
+    fun setM3Config(
+        ctx: Context,
+        rain: Boolean,
+        mole: Boolean,
+        patrol: Boolean,
+        rewards: Boolean,
+        rainFriend: String
+    ) = sp(ctx).edit()
+        .putBoolean("m3_rain", rain)
+        .putBoolean("m3_mole", mole)
+        .putBoolean("m3_patrol", patrol)
+        .putBoolean("m3_rewards", rewards)
+        .putString("m3_rain_friend", rainFriend.trim())
+        .apply()
+
     fun inWindow(now: LocalTime, start: String, end: String): Boolean {
         val s = runCatching { LocalTime.parse(start) }.getOrNull() ?: return false
         val e = runCatching { LocalTime.parse(end) }.getOrNull() ?: return false

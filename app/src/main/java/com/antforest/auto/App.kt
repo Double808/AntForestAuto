@@ -18,6 +18,7 @@ class App : Application() {
         instance = this
         AppLog.init(this)
         CountdownStore.init(this)
+        DailyStateStore.init(this)
         AppLog.i("App 进程启动 v${BuildConfig.VERSION_NAME}")
         logLastExitReason()
         Scheduler.scheduleNextMorning(this)

@@ -31,11 +31,16 @@ object TaskRunner {
         try {
             withTimeout(6 * 60_000L) {
                 when (task) {
-                    "morning_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, lockAfter = source == "alarm")
-                    "force_relogin_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, lockAfter = false, forceRelogin = true)
-                    "countdown_snipe" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, lockAfter = source == "alarm")
-                    "collect_own" -> runForestRoutine(ctx, steal = false, scanCountdowns = false, lockAfter = false)
-                    "scan_countdowns" -> runForestRoutine(ctx, steal = false, scanCountdowns = true, lockAfter = false, collectOwn = false)
+                    "morning_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = true, lockAfter = source == "alarm")
+                    "force_relogin_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = false, forceRelogin = true)
+                    "countdown_snipe" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = source == "alarm")
+                    "collect_own" -> runForestRoutine(ctx, steal = false, scanCountdowns = false, runM3 = false, lockAfter = false)
+                    "scan_countdowns" -> runForestRoutine(ctx, steal = false, scanCountdowns = true, runM3 = false, lockAfter = false, collectOwn = false)
+                    "energy_rain" -> runSingleM3(ctx, "energy_rain")
+                    "whack_mole" -> runSingleM3(ctx, "whack_mole")
+                    "patrol" -> runSingleM3(ctx, "patrol")
+                    "daily_rewards" -> runSingleM3(ctx, "daily_rewards")
+                    "m3_all" -> runSingleM3(ctx, "m3_all")
                     "m1_probe" -> m1Probe(ctx)
                     "dump" -> dumpCurrent(ctx, "manual")
                     "wake_only" -> wakeOnly(ctx)
@@ -47,6 +52,7 @@ object TaskRunner {
         } catch (t: Throwable) {
             AppLog.e("任务 [$task] 异常", t)
         } finally {
+            FastCapture.release()
             if (task == "morning_collect") Scheduler.scheduleNextMorning(ctx)
             AppLog.i("===== 任务结束 [$task] 耗时 ${System.currentTimeMillis() - t0}ms =====")
             mutex.unlock()
@@ -126,11 +132,12 @@ object TaskRunner {
         return true to texts
     }
 
-    /** M2 完整收割流程：收自己 → 偷好友（含双击卡二次收取） → 扫好友倒计时并预约下次蹲点。 */
+    /** M2+M3 完整收割流程：收自己 → 偷好友（双击卡） → 扫好友倒计时 → 可选执行 M3 日常活动。 */
     private suspend fun runForestRoutine(
         ctx: Context,
         steal: Boolean,
         scanCountdowns: Boolean,
+        runM3: Boolean,
         lockAfter: Boolean,
         collectOwn: Boolean = true,
         forceRelogin: Boolean = false
@@ -177,6 +184,10 @@ object TaskRunner {
                 cdFound = CollectEngine.scanFriendCountdowns(ctx, svc)
             }
 
+            if (runM3 && !aborted) {
+                executeM3Plugins(ctx, svc, "m3_all")
+            }
+
             AppLog.i("本次战报: 自己点击=$ownClicks 好友数=$friendVisits 好友点击=$friendClicks 倒计时=$cdFound 双击卡=$doubleClick")
             Human.sleep(600, 900)
             svc.home()
@@ -188,6 +199,48 @@ object TaskRunner {
                 val ok = AutoService.instance?.lockScreen() ?: false
                 AppLog.i("息屏: performGlobalAction(LOCK_SCREEN)=$ok")
             }
+        }
+    }
+
+    /** 单独测试/运行某一项或全部 M3 活动（能量雨 / 打地鼠 / 保护地巡护 / 日常领奖励）。 */
+    private suspend fun runSingleM3(ctx: Context, which: String) {
+        val svc = AutoService.instance ?: run {
+            AppLog.e("无障碍服务未连接，终止"); return
+        }
+        val wl = DeviceCtl.acquireScreen(ctx, 5 * 60_000L)
+        try {
+            delay(500)
+            if (!DeviceCtl.ensureUnlocked(ctx, svc)) return
+            DeviceCtl.waitNetwork(ctx, 15_000)
+            executeM3Plugins(ctx, svc, which)
+            Human.sleep(600, 900)
+            svc.home()
+        } finally {
+            if (wl.isHeld) wl.release()
+        }
+    }
+
+    private suspend fun executeM3Plugins(ctx: Context, svc: AutoService, which: String) {
+        val all = which == "m3_all"
+        if ((which == "energy_rain" || (all && Config.energyRainEnabled(ctx))) &&
+            DailyStateStore.read(ctx).energyRainRounds < 2
+        ) {
+            if (openOwnForest(ctx, svc).first) EnergyRainPlugin.run(ctx, svc)
+        }
+        if ((which == "whack_mole" || (all && Config.whackMoleEnabled(ctx))) &&
+            !DailyStateStore.read(ctx).whackMoleDone
+        ) {
+            if (openOwnForest(ctx, svc).first) WhackMolePlugin.run(ctx, svc)
+        }
+        if ((which == "patrol" || (all && Config.patrolEnabled(ctx))) &&
+            !DailyStateStore.read(ctx).patrolDone
+        ) {
+            if (openOwnForest(ctx, svc).first) PatrolAndRewardsPlugin.runPatrol(ctx, svc)
+        }
+        if ((which == "daily_rewards" || (all && Config.dailyRewardsEnabled(ctx))) &&
+            !DailyStateStore.read(ctx).rewardsDone
+        ) {
+            if (openOwnForest(ctx, svc).first) PatrolAndRewardsPlugin.runDailyRewards(ctx, svc)
         }
     }
 

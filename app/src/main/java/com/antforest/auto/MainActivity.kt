@@ -62,6 +62,7 @@ class MainActivity : ComponentActivity() {
         val a11y by AutoService.connected.collectAsState()
         val logs by AppLog.lines.collectAsState()
         val countdowns by CountdownStore.entries.collectAsState()
+        val daily by DailyStateStore.state.collectAsState()
 
         Column(
             Modifier
@@ -70,7 +71,7 @@ class MainActivity : ComponentActivity() {
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("森林助手 · M2 核心收割", style = MaterialTheme.typography.titleLarge)
+            Text("森林助手 · M3 完整版", style = MaterialTheme.typography.titleLarge)
 
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(10.dp)) {
@@ -106,6 +107,7 @@ class MainActivity : ComponentActivity() {
             }
 
             ScheduleAndDoubleClickCard()
+            M3ActivitiesCard(daily)
             CountdownQueueCard(countdowns)
             ReloginCard()
 
@@ -171,6 +173,52 @@ class MainActivity : ComponentActivity() {
                             label = { Text(label) }
                         )
                     }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun M3ActivitiesCard(daily: DailySummary) {
+        var rainOn by remember { mutableStateOf(Config.energyRainEnabled(this)) }
+        var moleOn by remember { mutableStateOf(Config.whackMoleEnabled(this)) }
+        var patrolOn by remember { mutableStateOf(Config.patrolEnabled(this)) }
+        var rewardsOn by remember { mutableStateOf(Config.dailyRewardsEnabled(this)) }
+        var rainFriend by remember { mutableStateOf(Config.energyRainFriend(this)) }
+
+        fun saveM3() = Config.setM3Config(this, rainOn, moleOn, patrolOn, rewardsOn, rainFriend)
+
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("M3 日常活动 (今日 ${daily.day})", fontSize = 13.sp)
+                    OutlinedButton(onClick = { DailyStateStore.resetToday(this@MainActivity) }) { Text("重置今日") }
+                }
+                Text(
+                    "能量雨: ${daily.energyRainRounds}/2  |  打地鼠: ${if (daily.whackMoleDone) "✓" else "待做"}  |  巡护: ${if (daily.patrolDone) "✓" else "待做"}  |  领奖励: ${if (daily.rewardsDone) "✓" else "待做"}",
+                    fontSize = 12.sp,
+                    color = Color(0xFF2E7D32)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = rainOn, onClick = { rainOn = !rainOn; saveM3() }, label = { Text("能量雨") })
+                    FilterChip(selected = moleOn, onClick = { moleOn = !moleOn; saveM3() }, label = { Text("打地鼠") })
+                    FilterChip(selected = patrolOn, onClick = { patrolOn = !patrolOn; saveM3() }, label = { Text("巡护") })
+                    FilterChip(selected = rewardsOn, onClick = { rewardsOn = !rewardsOn; saveM3() }, label = { Text("领奖励") })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        rainFriend, { rainFriend = it }, Modifier.weight(1f),
+                        label = { Text("能量雨赠送好友昵称(留空送首位)") }, singleLine = true
+                    )
+                    Button(onClick = { saveM3(); AppLog.i("已保存 M3 配置，互助好友=${rainFriend.ifBlank { "默认首位" }}") }) {
+                        Text("保存")
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { TaskRunner.launch(this@MainActivity, "energy_rain", "ui") }) { Text("测能量雨") }
+                    OutlinedButton(onClick = { TaskRunner.launch(this@MainActivity, "whack_mole", "ui") }) { Text("测打地鼠") }
+                    OutlinedButton(onClick = { TaskRunner.launch(this@MainActivity, "patrol", "ui") }) { Text("测巡护") }
+                    OutlinedButton(onClick = { TaskRunner.launch(this@MainActivity, "daily_rewards", "ui") }) { Text("领奖励") }
                 }
             }
         }
