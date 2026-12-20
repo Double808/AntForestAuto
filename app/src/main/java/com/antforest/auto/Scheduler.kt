@@ -39,6 +39,15 @@ object Scheduler {
         AppLog.i("已预约任务 [$task] @ ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(atMillis))} (canExact=${am.canScheduleExactAlarms()})")
     }
 
+    /** 每天 08:00 至 23:00 每小时执行一次好友收取。 */
+    fun scheduleNextHourlySteal(ctx: Context) {
+        val now = LocalDateTime.now()
+        var next = now.withMinute(0).withSecond(0).withNano(0).plusHours(1)
+        if (next.hour !in 8..23) {
+            next = next.plusDays(if (next.hour < 8) 0 else 1).withHour(8)
+        }
+        scheduleOnce(ctx, next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), "hourly_steal")
+    }
     /** 预约下一次每日早间全量收割（叠加 0~4 分钟随机抖动防固定时间指纹）。 */
     fun scheduleNextMorning(ctx: Context) {
         if (!Config.morningEnabled(ctx)) return

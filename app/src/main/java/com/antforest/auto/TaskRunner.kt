@@ -21,7 +21,16 @@ object TaskRunner {
         App.scope.launch { run(ctx.applicationContext, task, source) }
 
     suspend fun run(ctx: Context, task: String, source: String) {
-        if (!mutex.tryLock()) {
+        val scheduledSnipe = task == "countdown_snipe" && source == "alarm"
+        if (scheduledSnipe) {
+            mutex.lock()
+            val cutoff = System.currentTimeMillis() + 13_000
+            if (!Config.snipeEnabled(ctx) || CountdownStore.entries.value.none { it.matureAtMillis <= cutoff }) {
+                mutex.unlock()
+                CountdownStore.scheduleNextSnipe(ctx)
+                return
+            }
+        } else if (!mutex.tryLock()) {
             AppLog.w("任务 [$task] 被忽略：已有任务在执行")
             return
         }
@@ -34,6 +43,7 @@ object TaskRunner {
                     "morning_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = true, lockAfter = source == "alarm")
                     "force_relogin_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = false, forceRelogin = true)
                     "countdown_snipe" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = source == "alarm")
+                    "hourly_steal" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = false)
                     "collect_own" -> runForestRoutine(ctx, steal = false, scanCountdowns = false, runM3 = false, lockAfter = false)
                     "scan_countdowns" -> runForestRoutine(ctx, steal = false, scanCountdowns = true, runM3 = false, lockAfter = false, collectOwn = false)
                     "energy_rain" -> runSingleM3(ctx, "energy_rain")
@@ -54,8 +64,10 @@ object TaskRunner {
         } finally {
             FastCapture.release()
             if (task == "morning_collect") Scheduler.scheduleNextMorning(ctx)
+            if (task == "hourly_steal") Scheduler.scheduleNextHourlySteal(ctx)
             AppLog.i("===== 任务结束 [$task] 耗时 ${System.currentTimeMillis() - t0}ms =====")
             mutex.unlock()
+            if (scheduledSnipe) CountdownStore.scheduleNextSnipe(ctx)
         }
     }
 
@@ -157,9 +169,18 @@ object TaskRunner {
             val doubleClick = CollectEngine.detectDoubleClickActive(ctx, ownTexts)
             AppLog.i("双击卡状态: active=$doubleClick (模式=${Config.doubleClickMode(ctx)})")
 
+            if (collectOwn && scanCountdowns && !runM3) {
+                val next = CountdownStore.entries.value.firstOrNull()?.matureAtMillis
+                val wait = (next ?: 0L) + 1000 - System.currentTimeMillis()
+                if (wait in 1..14_000L) delay(wait)
+            }
+            if (collectOwn || scanCountdowns) CollectEngine.scanOwnCountdowns(ctx, svc)
             var ownClicks = 0
             if (collectOwn) {
+                val collectAt = System.currentTimeMillis()
                 ownClicks = CollectEngine.collectCurrentForest(svc, isFriend = false, doubleClick = false)
+                CountdownStore.consumeDue(ctx, collectAt, ownOnly = !scanCountdowns)
+                CountdownStore.scheduleNextSnipe(ctx)
                 AppLog.i("自己森林收取完成: 点击 $ownClicks 次")
             }
 

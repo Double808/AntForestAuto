@@ -12,18 +12,14 @@ data class CountdownEntry(
     val friendName: String,
     val matureAtMillis: Long,
     val rawText: String,
-    val scannedAtMillis: Long
+    val scannedAtMillis: Long,
+    val own: Boolean = false
 ) {
     fun formatTime(): String =
         SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date(matureAtMillis))
 }
 
-/**
- * 好友能量倒计时蹲点队列：
- * - 持久化在 SharedPreferences (JSON)
- * - 自动去重、合并 90 秒内临近成熟点、清理过期条目
- * - 自动为最近一次成熟点预约精准闹钟（提前 12 秒唤醒进场）
- */
+/** 自己和好友的成熟时间共用队列，旧记录默认属于好友。 */
 object CountdownStore {
     private const val PREF = "countdown_queue"
     private const val KEY = "entries"
@@ -31,37 +27,22 @@ object CountdownStore {
     val entries = MutableStateFlow<List<CountdownEntry>>(emptyList())
 
     fun init(ctx: Context) {
-        entries.value = loadFromDisk(ctx).filter { it.matureAtMillis > System.currentTimeMillis() - 30_000L }
+        entries.value = OwnCountdown.merge(loadFromDisk(ctx), emptyList(), System.currentTimeMillis())
     }
 
     @Synchronized
     fun upsertAll(ctx: Context, incoming: List<CountdownEntry>) {
-        val now = System.currentTimeMillis()
-        val map = loadFromDisk(ctx)
-            .filter { it.matureAtMillis > now - 20_000L }
-            .associateBy { it.friendName }
-            .toMutableMap()
-
-        for (e in incoming) {
-            if (e.matureAtMillis <= now - 15_000L) continue
-            map[e.friendName] = e
-        }
-
-        val sorted = map.values.sortedBy { it.matureAtMillis }.take(50)
+        val sorted = OwnCountdown.merge(loadFromDisk(ctx), incoming, System.currentTimeMillis())
         saveToDisk(ctx, sorted)
         entries.value = sorted
         AppLog.i("倒计时队列已更新: 共 ${sorted.size} 条${sorted.firstOrNull()?.let { "，最近: ${it.friendName} @ ${it.formatTime()}" } ?: ""}")
     }
 
     @Synchronized
-    fun pruneAndGet(ctx: Context): List<CountdownEntry> {
-        val now = System.currentTimeMillis()
-        val kept = loadFromDisk(ctx)
-            .filter { it.matureAtMillis > now - 15_000L }
-            .sortedBy { it.matureAtMillis }
+    fun consumeDue(ctx: Context, capturedAt: Long, ownOnly: Boolean = false) {
+        val kept = loadFromDisk(ctx).filter { (ownOnly && !it.own) || it.matureAtMillis > capturedAt }
         saveToDisk(ctx, kept)
         entries.value = kept
-        return kept
     }
 
     @Synchronized
@@ -70,19 +51,14 @@ object CountdownStore {
         entries.value = emptyList()
     }
 
-    /**
-     * 计算下一次蹲点唤醒时间：
-     * - 合并最早一条之后 90 秒内的所有临近好友，取最早成熟时间前 12 秒唤醒
-     * - 至少在当前时间 +30 秒之后，避免刚结束立刻死循环唤醒
-     */
+    @Synchronized
     fun scheduleNextSnipe(ctx: Context): Long? {
         if (!Config.snipeEnabled(ctx)) return null
-        val list = pruneAndGet(ctx)
-        val first = list.firstOrNull() ?: return null
         val now = System.currentTimeMillis()
-        val wakeAt = (first.matureAtMillis - 12_000L).coerceAtLeast(now + 30_000L)
-        // 只预约未来 12 小时内的倒计时
-        if (wakeAt - now > 12 * 3600_000L) return null
+        val list = OwnCountdown.merge(loadFromDisk(ctx), emptyList(), now)
+        entries.value = list
+        val wakeAt = list.filter { it.own || it.matureAtMillis - now <= 12 * 3600_000L }
+            .minOfOrNull { OwnCountdown.wakeAt(it, now) } ?: return null
         Scheduler.scheduleOnce(ctx, wakeAt, "countdown_snipe")
         return wakeAt
     }
@@ -97,7 +73,8 @@ object CountdownStore {
                     friendName = o.getString("n"),
                     matureAtMillis = o.getLong("m"),
                     rawText = o.optString("r", ""),
-                    scannedAtMillis = o.optLong("s", 0L)
+                    scannedAtMillis = o.optLong("s", 0L),
+                    own = o.optBoolean("own", false)
                 )
             }
         }.getOrDefault(emptyList())
@@ -112,6 +89,7 @@ object CountdownStore {
                     .put("m", e.matureAtMillis)
                     .put("r", e.rawText)
                     .put("s", e.scannedAtMillis)
+                    .put("own", e.own)
             )
         }
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(KEY, arr.toString()).apply()

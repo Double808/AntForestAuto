@@ -22,6 +22,7 @@ class App : Application() {
         AppLog.i("App 进程启动 v${BuildConfig.VERSION_NAME}")
         logLastExitReason()
         Scheduler.scheduleNextMorning(this)
+        Scheduler.scheduleNextHourlySteal(this)
     }
 
     private fun logLastExitReason() {

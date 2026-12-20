@@ -154,7 +154,7 @@ object Vision {
         // 2) 叠加 OCR 扫描 ROI：记录未成熟「还剩 MM:SS」位置并剔除，同时补漏带 "\d+g" 的球
         val ocrItems = ocr(bitmap, roi)
         val unripeCenters = ocrItems
-            .filter { UNRIPE_TIME_REGEX.containsMatchIn(it.text) }
+            .filter { UNRIPE_TIME_REGEX.containsMatchIn(it.text) || OwnCountdown.duration(it.text) != null }
             .map { PointF(it.bounds.exactCenterX(), it.bounds.exactCenterY()) }
 
         // 剔除与「还剩 MM:SS」重叠的未成熟球

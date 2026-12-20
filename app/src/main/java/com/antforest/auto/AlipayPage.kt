@@ -55,7 +55,7 @@ object AuthGuard {
         System.currentTimeMillis() < Config.verifyCooldownUntil(ctx)
 
     fun decide(ctx: Context, state: PageState, now: LocalTime = LocalTime.now()): Decision {
-        val inWin = Config.inWindow(now, Config.reloginStart(ctx), Config.reloginEnd(ctx))
+        val inWin = true
         val d = when (state) {
             PageState.VERIFY -> Decision.ABORT_VERIFY
             PageState.KICKED, PageState.LOGIN -> when {
@@ -65,7 +65,7 @@ object AuthGuard {
             }
             else -> Decision.CONTINUE
         }
-        AppLog.i("AuthGuard: state=$state 窗口=${Config.reloginStart(ctx)}~${Config.reloginEnd(ctx)} 窗口内=$inWin → $d")
+        AppLog.i("AuthGuard: state=$state 全天重登=$inWin → $d")
         return d
     }
 

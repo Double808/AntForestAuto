@@ -153,7 +153,7 @@ class MainActivity : ComponentActivity() {
                     }) { Text("生效") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("好友倒计时自动蹲点", fontSize = 13.sp)
+                    Text("自己和好友倒计时自动收取", fontSize = 13.sp)
                     Switch(checked = snipeOn, onCheckedChange = {
                         snipeOn = it
                         Config.setSnipeEnabled(this@MainActivity, it)
@@ -229,13 +229,13 @@ class MainActivity : ComponentActivity() {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("好友倒计时队列 (${list.size})", fontSize = 13.sp)
+                    Text("能量倒计时队列 (${list.size})", fontSize = 13.sp)
                     if (list.isNotEmpty()) {
                         OutlinedButton(onClick = { CountdownStore.clear(this@MainActivity) }) { Text("清空") }
                     }
                 }
                 if (list.isEmpty()) {
-                    Text("暂无待蹲点好友（点上方「扫倒计时」或等待早间任务自动采集）", fontSize = 12.sp, color = Color.Gray)
+                    Text("暂无能量倒计时（点上方「扫倒计时」或等待早间任务自动采集）", fontSize = 12.sp, color = Color.Gray)
                 } else {
                     list.take(6).forEach { e ->
                         Text("• ${e.friendName}  →  ${e.formatTime()} (${e.rawText})", fontSize = 12.sp, fontFamily = FontFamily.Monospace)

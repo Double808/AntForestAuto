@@ -52,6 +52,27 @@ object CollectEngine {
         return null
     }
 
+    suspend fun scanOwnCountdowns(ctx: Context, svc: AutoService) {
+        if (svc.activePackage() != AlipayPage.PKG || readPageTitle(svc).endsWith("的蚂蚁森林")) return
+        val bmp = svc.screenshot() ?: return
+        val capturedAt = System.currentTimeMillis()
+        val items = try {
+            val sky = Rect(bmp.width / 20, bmp.height * 18 / 100, bmp.width * 94 / 100, bmp.height * 38 / 100)
+            Vision.ocr(bmp, sky)
+        } finally {
+            bmp.recycle()
+        }
+        val own = items.mapNotNull { item ->
+            val duration = OwnCountdown.duration(item.text) ?: return@mapNotNull null
+            CountdownEntry("自己", capturedAt + duration, item.text, capturedAt, own = true)
+        }
+        if (own.isNotEmpty()) {
+            CountdownStore.upsertAll(ctx, own)
+            AppLog.i("自己森林发现 ${own.size} 个倒计时，最早成熟 ${own.minBy { it.matureAtMillis }.formatTime()}")
+            CountdownStore.scheduleNextSnipe(ctx)
+        }
+    }
+
     /** 读取顶部导航栏标题（如 "蚂蚁森林" 或 "李壮壮的蚂蚁森林"）。 */
     fun readPageTitle(svc: AutoService): String {
         val node = svc.findNode(AlipayPage.PKG) { n ->
@@ -80,6 +101,7 @@ object CollectEngine {
         var totalClicks = 0
 
         for (round in 1..maxRounds) {
+            if (svc.activePackage() != AlipayPage.PKG) break
             val bmp = svc.screenshot() ?: break
             val balls = try {
                 Vision.findEnergyBalls(bmp)
@@ -98,6 +120,7 @@ object CollectEngine {
             )
 
             for (ball in balls) {
+                if (svc.activePackage() != AlipayPage.PKG) return totalClicks
                 Human.tap(svc, ball.x, ball.y, jitterPx = 10f)
                 totalClicks++
                 Human.sleep(230, 420)
@@ -175,26 +198,40 @@ object CollectEngine {
     }
 
     /** 从自己森林点「找能量 >」进入第一个可偷好友。 */
-    private suspend fun enterFirstFriendFromOwn(svc: AutoService): Boolean {
-        val bmp = svc.screenshot() ?: return false
-        val w = bmp.width
-        val h = bmp.height
-        return try {
-            // 自己森林首页「找能量 >」位于 y∈[0.58, 0.72] 右侧（实测约 (920, 1570)）
-            val roi = Rect((w * 0.55f).toInt(), (h * 0.56f).toInt(), w, (h * 0.75f).toInt())
-            val hit = Vision.findOcr(Vision.ocr(bmp, roi), "找能量")
-            if (hit != null) {
-                AppLog.i("首页点击「${hit.text}」@ ${hit.bounds.toShortString()}")
-                Human.tapRect(svc, hit.bounds)
-            } else {
-                val pt = Vision.pt(w, h, 0.85f, 0.655f)
-                AppLog.i("首页比例兜底点击「找能量」(${pt.x.toInt()},${pt.y.toInt()})")
-                Human.tap(svc, pt.x, pt.y)
-            }
-            true
-        } finally {
-            bmp.recycle()
+    suspend fun dismissTaobaoPrompt(svc: AutoService): Boolean {
+        val security = "com.miui.securitycenter"
+        if (svc.activePackage() != security) return false
+        val prompt = svc.collectTexts(security).any {
+            it.filterNot(Char::isWhitespace).contains("支付宝想要打开淘宝")
         }
+        if (!prompt || svc.activePackage() != security) return false
+        AppLog.w("检测到支付宝跳转淘宝提示，返回森林")
+        svc.back()
+        Human.sleep(900, 1200)
+        return svc.activePackage() == AlipayPage.PKG
+    }
+
+    private suspend fun enterFirstFriendFromOwn(svc: AutoService): Boolean {
+        repeat(3) { attempt ->
+            if (svc.activePackage() != AlipayPage.PKG && !dismissTaobaoPrompt(svc)) return false
+            val bmp = svc.screenshot() ?: return false
+            val hit = try {
+                val roi = Rect(bmp.width * 55 / 100, bmp.height * 56 / 100, bmp.width, bmp.height * 75 / 100)
+                Vision.findOcr(Vision.ocr(bmp, roi), "找能量")
+            } finally {
+                bmp.recycle()
+            }
+            if (hit != null && svc.activePackage() == AlipayPage.PKG) {
+                AppLog.i("首页识别到找能量，点击入口")
+                if (Human.tapRect(svc, hit.bounds)) {
+                    Human.sleep(2000, 2700)
+                    if (!dismissTaobaoPrompt(svc)) return svc.activePackage() == AlipayPage.PKG
+                }
+            }
+            if (attempt < 2) Human.sleep(700, 1000)
+        }
+        AppLog.w("未确认找能量入口，跳过好友收取")
+        return false
     }
 
     /** 在好友页切换到下一位好友：优先找「找能量/逛一逛」按钮，否则执行「上划找更多能量」。 */
@@ -245,7 +282,6 @@ object CollectEngine {
         var sameFriendCount = 0
 
         if (!enterFirstFriendFromOwn(svc)) return Triple(0, 0, false)
-        Human.sleep(2000, 2700)
 
         for (step in 1..maxFriends) {
             val texts = svc.collectTexts(AlipayPage.PKG)
@@ -330,6 +366,7 @@ object CollectEngine {
 
         // 先向下滑 2 屏进入排行榜区域
         repeat(2) {
+            if (svc.activePackage() != AlipayPage.PKG) return 0
             Human.swipe(svc, w * 0.5f, h * 0.78f, w * 0.5f, h * 0.24f)
             Human.sleep(900, 1250)
         }
@@ -346,6 +383,7 @@ object CollectEngine {
         }
 
         for (page in 1..maxScrolls) {
+            if (svc.activePackage() != AlipayPage.PKG) break
             val bmp = svc.screenshot() ?: break
             val items = try {
                 Vision.ocr(bmp, Rect(0, (h * 0.12f).toInt(), bmp.width, (h * 0.94f).toInt()))
