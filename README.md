@@ -85,16 +85,6 @@
 
 活动弹窗、安全验证、页面加载失败或账号被踢都可能中断好友收取。应用会记录中断原因，并在下一次任务继续尝试。
 
-
-
-## 构建
-
-```bash
-./gradlew :app:testDebugUnitTest :app:assembleDebug
-```
-
-调试 APK 位于 `app/build/outputs/apk/debug/app-debug.apk`。
-
 ## 许可证
 
 本项目遵循仓库中的 [LICENSE](LICENSE)。
