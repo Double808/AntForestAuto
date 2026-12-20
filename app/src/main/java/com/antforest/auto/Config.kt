@@ -32,6 +32,11 @@ object Config {
     fun setDoubleClickMode(ctx: Context, mode: String) =
         sp(ctx).edit().putString("double_click_mode", mode).apply()
 
+    /** 每日 08:00~23:00 每小时自动收取好友能量开关。 */
+    fun hourlyEnabled(ctx: Context) = sp(ctx).getBoolean("hourly_enabled", true)
+    fun setHourlyEnabled(ctx: Context, enabled: Boolean) =
+        sp(ctx).edit().putBoolean("hourly_enabled", enabled).apply()
+
     /** 好友倒计时自动蹲点总开关。 */
     fun snipeEnabled(ctx: Context) = sp(ctx).getBoolean("snipe_enabled", true)
     fun setSnipeEnabled(ctx: Context, enabled: Boolean) =

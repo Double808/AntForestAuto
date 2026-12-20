@@ -43,7 +43,7 @@ object TaskRunner {
                     "morning_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = true, lockAfter = source == "alarm")
                     "force_relogin_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = false, forceRelogin = true)
                     "countdown_snipe" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = source == "alarm")
-                    "hourly_steal" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = false)
+                    "hourly_steal" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = source == "alarm")
                     "collect_own" -> runForestRoutine(ctx, steal = false, scanCountdowns = false, runM3 = false, lockAfter = false)
                     "scan_countdowns" -> runForestRoutine(ctx, steal = false, scanCountdowns = true, runM3 = false, lockAfter = false, collectOwn = false)
                     "energy_rain" -> runSingleM3(ctx, "energy_rain")
@@ -308,6 +308,7 @@ object TaskRunner {
     suspend fun dumpCurrent(ctx: Context, tag: String) {
         val svc = AutoService.instance ?: run { AppLog.e("dump: 无障碍未连接"); return }
         val dir = File(ctx.filesDir, "dumps").apply { mkdirs() }
+        cleanupDumps(dir)
         val base = "${stamp}_$tag"
         val t = System.currentTimeMillis()
         val bmp = svc.screenshot()
@@ -318,5 +319,15 @@ object TaskRunner {
         }
         File(dir, "$base.tree.txt").writeText(svc.dumpTree(3000))
         AppLog.i("dump: 控件树 → $base.tree.txt")
+    }
+
+    private const val MAX_DUMP_FILES = 20
+
+    private fun cleanupDumps(dir: File) {
+        val files = dir.listFiles()?.filter { it.isFile } ?: return
+        if (files.size <= MAX_DUMP_FILES) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - MAX_DUMP_FILES)
+            .forEach { runCatching { it.delete() } }
     }
 }

@@ -39,26 +39,55 @@ object Scheduler {
         AppLog.i("已预约任务 [$task] @ ${SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA).format(Date(atMillis))} (canExact=${am.canScheduleExactAlarms()})")
     }
 
-    /** 每天 08:00 至 23:00 每小时执行一次好友收取。 */
-    fun scheduleNextHourlySteal(ctx: Context) {
-        val now = LocalDateTime.now()
+    fun cancel(ctx: Context, task: String) {
+        val am = ctx.getSystemService(AlarmManager::class.java)
+        val run = PendingIntent.getForegroundService(
+            ctx, task.hashCode(),
+            Intent(ctx, KeepAliveService::class.java)
+                .setAction(KeepAliveService.ACTION_RUN)
+                .putExtra("task", task)
+                .putExtra("source", "alarm"),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        am.cancel(run)
+        AppLog.i("已取消定时任务 [$task]")
+    }
+
+    internal fun nextHourlyStealTime(now: LocalDateTime, jitterSec: Long): LocalDateTime {
         var next = now.withMinute(0).withSecond(0).withNano(0).plusHours(1)
         if (next.hour !in 8..23) {
             next = next.plusDays(if (next.hour < 8) 0 else 1).withHour(8)
         }
-        scheduleOnce(ctx, next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), "hourly_steal")
+        return next.plusSeconds(jitterSec.coerceIn(0, 180))
     }
-    /** 预约下一次每日早间全量收割（叠加 0~4 分钟随机抖动防固定时间指纹）。 */
-    fun scheduleNextMorning(ctx: Context) {
-        if (!Config.morningEnabled(ctx)) return
-        val targetTime = runCatching { LocalTime.parse(Config.morningTime(ctx)) }
-            .getOrElse { LocalTime.of(7, 5) }
-        val jitterSec = Random.nextLong(0, 240)
-        val now = LocalDateTime.now()
-        var next = LocalDateTime.of(LocalDate.now(), targetTime).plusSeconds(jitterSec)
+
+    internal fun nextMorningTime(now: LocalDateTime, targetTime: LocalTime, jitterSec: Long): LocalDateTime {
+        var next = LocalDateTime.of(now.toLocalDate(), targetTime).plusSeconds(jitterSec.coerceIn(0, 240))
         if (!next.isAfter(now.plusMinutes(1))) {
             next = next.plusDays(1)
         }
+        return next
+    }
+
+    /** 每天 08:00 至 23:00 每小时执行一次好友收取（叠加 0~3 分钟随机抖动）。 */
+    fun scheduleNextHourlySteal(ctx: Context) {
+        if (!Config.hourlyEnabled(ctx)) {
+            cancel(ctx, "hourly_steal")
+            return
+        }
+        val next = nextHourlyStealTime(LocalDateTime.now(), Random.nextLong(0, 180))
+        scheduleOnce(ctx, next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli(), "hourly_steal")
+    }
+
+    /** 预约下一次每日早间全量收割（叠加 0~4 分钟随机抖动防固定时间指纹）。 */
+    fun scheduleNextMorning(ctx: Context) {
+        if (!Config.morningEnabled(ctx)) {
+            cancel(ctx, "morning_collect")
+            return
+        }
+        val targetTime = runCatching { LocalTime.parse(Config.morningTime(ctx)) }
+            .getOrElse { LocalTime.of(7, 5) }
+        val next = nextMorningTime(LocalDateTime.now(), targetTime, Random.nextLong(0, 240))
         val atMillis = next.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
         scheduleOnce(ctx, atMillis, "morning_collect")
     }
@@ -132,6 +161,7 @@ class BootReceiver : BroadcastReceiver() {
         AppLog.i("BootReceiver: ${intent.action}")
         KeepAliveService.start(ctx)
         Scheduler.scheduleNextMorning(ctx)
+        Scheduler.scheduleNextHourlySteal(ctx)
         CountdownStore.scheduleNextSnipe(ctx)
     }
 }

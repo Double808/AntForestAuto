@@ -129,6 +129,7 @@ class MainActivity : ComponentActivity() {
     private fun ScheduleAndDoubleClickCard() {
         var morningOn by remember { mutableStateOf(Config.morningEnabled(this)) }
         var morningTime by remember { mutableStateOf(Config.morningTime(this)) }
+        var hourlyOn by remember { mutableStateOf(Config.hourlyEnabled(this)) }
         var dcMode by remember { mutableStateOf(Config.doubleClickMode(this)) }
         var snipeOn by remember { mutableStateOf(Config.snipeEnabled(this)) }
 
@@ -140,6 +141,7 @@ class MainActivity : ComponentActivity() {
                         morningOn = it
                         Config.setMorningSchedule(this@MainActivity, it, morningTime.trim())
                         if (it) Scheduler.scheduleNextMorning(this@MainActivity)
+                        else Scheduler.cancel(this@MainActivity, "morning_collect")
                     })
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -150,7 +152,17 @@ class MainActivity : ComponentActivity() {
                     Button(onClick = {
                         Config.setMorningSchedule(this@MainActivity, morningOn, morningTime.trim())
                         if (morningOn) Scheduler.scheduleNextMorning(this@MainActivity)
+                        else Scheduler.cancel(this@MainActivity, "morning_collect")
                     }) { Text("生效") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("08:00~23:00 每小时收好友 (+0~3分抖动)", fontSize = 13.sp)
+                    Switch(checked = hourlyOn, onCheckedChange = {
+                        hourlyOn = it
+                        Config.setHourlyEnabled(this@MainActivity, it)
+                        if (it) Scheduler.scheduleNextHourlySteal(this@MainActivity)
+                        else Scheduler.cancel(this@MainActivity, "hourly_steal")
+                    })
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                     Text("自己和好友倒计时自动收取", fontSize = 13.sp)
@@ -158,6 +170,7 @@ class MainActivity : ComponentActivity() {
                         snipeOn = it
                         Config.setSnipeEnabled(this@MainActivity, it)
                         if (it) CountdownStore.scheduleNextSnipe(this@MainActivity)
+                        else Scheduler.cancel(this@MainActivity, "countdown_snipe")
                     })
                 }
                 Text("双击卡策略（收好友两次能量）", fontSize = 13.sp)

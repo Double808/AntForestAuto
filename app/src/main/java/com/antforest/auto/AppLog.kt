@@ -15,9 +15,20 @@ object AppLog {
     private var dir: File? = null
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.CHINA)
     private val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.CHINA)
+    private const val MAX_LOG_DAYS = 7
 
     fun init(ctx: Context) {
         dir = File(ctx.filesDir, "logs").apply { mkdirs() }
+        dir?.let { cleanupOldLogs(it) }
+    }
+
+    private fun cleanupOldLogs(logDir: File) {
+        val cutoff = System.currentTimeMillis() - MAX_LOG_DAYS * 24 * 60 * 60_000L
+        logDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.name.endsWith(".log") && file.lastModified() < cutoff) {
+                runCatching { file.delete() }
+            }
+        }
     }
 
     fun i(msg: String) = write(Log.INFO, "I", msg)
