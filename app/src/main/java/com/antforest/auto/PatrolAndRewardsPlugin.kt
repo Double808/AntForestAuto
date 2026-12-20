@@ -2,15 +2,19 @@ package com.antforest.auto
 
 import android.content.Context
 import android.graphics.Rect
+import android.view.accessibility.AccessibilityNodeInfo
 
 /**
  * M3 保护地巡护 & 日常领奖励插件：
- * 1) 保护地巡护：从首页点击「保护地」或「你守护的保护地出现小动物>>」，自动循环点击巡护/收拼图/领奖励直至次数用完
+ * 1) 保护地巡护：从首页点击「保护地」或「你守护的保护地出现小动物>>」，自动循环点击巡护/处理事件弹窗/收奖励直至次数用完
  * 2) 日常领奖励：点击首页「领奖励」按钮，自动领取任务面板内所有可领取的签到与活力值奖励
  */
 object PatrolAndRewardsPlugin {
 
-    /** 执行每日保护地巡护（实测新版为掷骰子式「Go!」按钮，右上角「×N」为剩余步数）。 */
+    private data class DialogButton(val label: String, val bounds: Rect)
+    private data class DialogSnapshot(val texts: List<String>, val buttons: List<DialogButton>)
+
+    /** 执行每日保护地巡护（实测新版为掷骰子式「Go!」按钮，右上角「×N」为剩余步数，事件以 AlertDialog 弹出）。 */
     suspend fun runPatrol(ctx: Context, svc: AutoService): Boolean {
         if (DailyStateStore.read(ctx).patrolDone) {
             AppLog.i("保护地巡护: 今日已完成，跳过")
@@ -20,22 +24,82 @@ object PatrolAndRewardsPlugin {
             AppLog.w("保护地巡护: 未找到首页入口，跳过")
             return false
         }
-        Human.sleep(2600, 3300)
+        waitPatrolReady(svc)
 
-        val popupKws = listOf("开心收下", "收下拼图", "领取奖励", "立即领取", "我知道了", "继续前进", "收下", "好的")
+        val fallbackPopupKws = setOf("开心收下", "收下拼图", "领取奖励", "立即领取", "我知道了", "继续前进", "收下", "好的")
         val progress = PatrolProgress()
         var rolls = 0
-        for (step in 1..30) {
+        var unknownDialogStreak = 0
+
+        for (step in 1..60) {
             if (svc.activePackage() != AlipayPage.PKG) break
+
+            // 1) 优先处理覆盖在地图上的 AlertDialog（底层 GO 节点在弹窗出现时仍会报告 isVisibleToUser=true）
+            val dialog = readTopAlertDialog(svc)
+            if (dialog != null) {
+                val decision = GameLabels.decidePatrolDialog(
+                    dialog.texts,
+                    dialog.buttons.mapIndexed { idx, b -> GameLabels.PatrolButton(b.label, idx) }
+                )
+                when (decision) {
+                    is GameLabels.PatrolDialogDecision.Exhausted -> {
+                        decision.closeButtonIndex?.let { idx ->
+                            Human.tapRect(svc, dialog.buttons[idx].bounds)
+                            Human.sleep(700, 1100)
+                        }
+                        AppLog.i("保护地巡护: 步数已用完 (弹窗确认, 共掷 $rolls 次)")
+                        DailyStateStore.markPatrol(ctx)
+                        break
+                    }
+                    is GameLabels.PatrolDialogDecision.ContinuePatrol -> {
+                        unknownDialogStreak = 0
+                        val btn = dialog.buttons[decision.buttonIndex]
+                        AppLog.i("保护地巡护: 弹窗点击 [${btn.label}] 剩余步数=${decision.stepsLeft ?: "?"}")
+                        if (!progress.canRoll(decision.stepsLeft)) {
+                            AppLog.w("保护地巡护: 连续三次未确认步数减少，停止并保留重试机会")
+                            break
+                        }
+                        if (!Human.tapRect(svc, btn.bounds)) break
+                        rolls++
+                        Human.sleep(3200, 4000)
+                        continue
+                    }
+                    is GameLabels.PatrolDialogDecision.ClickAction -> {
+                        unknownDialogStreak = 0
+                        val btn = dialog.buttons[decision.buttonIndex]
+                        AppLog.i("保护地巡护: 处理弹窗 [${decision.reason}]")
+                        Human.tapRect(svc, btn.bounds)
+                        if (decision.reason == "追寻踪迹" || decision.reason == "跳过") {
+                            Human.sleep(2200, 3000)
+                        } else {
+                            Human.sleep(1300, 1900)
+                        }
+                        continue
+                    }
+                    null -> {
+                        unknownDialogStreak++
+                        AppLog.w(
+                            "保护地巡护: 未识别 AlertDialog ($unknownDialogStreak/3) " +
+                                "texts=${dialog.texts.take(5)} btns=${dialog.buttons.map { it.label }}"
+                        )
+                        if (unknownDialogStreak >= 3) break
+                        Human.sleep(1500, 2200)
+                        continue
+                    }
+                }
+            }
+            unknownDialogStreak = 0
+
+            // 2) 兼容非 AlertDialog 形式的旧版弹窗
             val texts = svc.collectTexts(AlipayPage.PKG)
             if (texts.any { it.contains("今日巡护次数已用完") || it.contains("已无巡护机会") }) {
+                AppLog.i("保护地巡护: 页面提示次数已用完 (共掷 $rolls 次)")
                 DailyStateStore.markPatrol(ctx)
                 break
             }
-            // 1) 先清理弹窗
             val popup = svc.findNode(AlipayPage.PKG) { n ->
                 val t = n.text?.toString()?.trim() ?: ""
-                t in popupKws && n.isVisibleToUser
+                t in fallbackPopupKws && n.isVisibleToUser
             }
             if (popup != null && popup.second.width() > 30) {
                 AppLog.i("保护地巡护: 关闭弹窗 [${popup.first.text}]")
@@ -44,9 +108,8 @@ object PatrolAndRewardsPlugin {
                 continue
             }
 
-            val go = svc.findNode(AlipayPage.PKG) {
-                it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == "GO"
-            }?.second?.takeIf { it.width() > 30 && it.height() > 20 }
+            // 3) 地图主界面：读取 GO 按钮与右上角剩余步数角标
+            val go = findGoButton(svc)
             val bmp = svc.screenshot() ?: break
             val items = try {
                 val w = bmp.width
@@ -63,7 +126,11 @@ object PatrolAndRewardsPlugin {
                 it.text.trimEnd('!', '！').equals("Go", ignoreCase = true)
             }?.bounds
             val stepsLeft = GameLabels.steps(items.map { it.text })
-            AppLog.i("保护地巡护: 剩余步数=${stepsLeft ?: "?"} Go按钮=${target != null}")
+            if (stepsLeft == null) {
+                AppLog.i("保护地巡护: 剩余步数=? Go按钮=${target != null} ocr=${items.map { it.text }}")
+            } else {
+                AppLog.i("保护地巡护: 剩余步数=$stepsLeft Go按钮=${target != null}")
+            }
             if (target == null || svc.activePackage() != AlipayPage.PKG) break
             if (stepsLeft == 0) {
                 AppLog.i("保护地巡护: 步数已用完 (共掷 $rolls 次)")
@@ -76,9 +143,56 @@ object PatrolAndRewardsPlugin {
             }
             if (!Human.tapRect(svc, target)) break
             rolls++
-            Human.sleep(3000, 3800) // 等待角色行走动画
+            Human.sleep(3200, 4000) // 等待角色行走动画与事件弹窗
         }
         return rolls > 0
+    }
+
+    private suspend fun waitPatrolReady(svc: AutoService) {
+        val deadline = System.currentTimeMillis() + 8500L
+        Human.sleep(1800, 2300)
+        while (System.currentTimeMillis() < deadline) {
+            if (svc.activePackage() != AlipayPage.PKG) return
+            if (readTopAlertDialog(svc) != null || findGoButton(svc) != null) {
+                Human.sleep(400, 700)
+                return
+            }
+            Human.sleep(500, 700)
+        }
+    }
+
+    private fun findGoButton(svc: AutoService): Rect? =
+        svc.findNode(AlipayPage.PKG) {
+            it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == "GO"
+        }?.second?.takeIf { it.width() > 30 && it.height() > 20 }
+
+    private fun readTopAlertDialog(svc: AutoService): DialogSnapshot? {
+        val dialogNode = svc.findAllNodes(AlipayPage.PKG) {
+            it.isVisibleToUser && it.className?.toString()?.endsWith("AlertDialog") == true
+        }.lastOrNull()?.first ?: return null
+
+        val texts = ArrayList<String>()
+        val buttons = ArrayList<DialogButton>()
+
+        fun collect(node: AccessibilityNodeInfo) {
+            val t = node.text?.toString()?.trim().orEmpty()
+            val d = node.contentDescription?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty()) texts += t
+            if (d.isNotEmpty() && d != t) texts += d
+            if (node.isVisibleToUser && node.isClickable) {
+                val r = Rect()
+                node.getBoundsInScreen(r)
+                val label = t.ifEmpty { d }
+                if (label.isNotEmpty() && r.width() > 20 && r.height() > 20) {
+                    buttons += DialogButton(label, r)
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { collect(it) }
+            }
+        }
+        collect(dialogNode)
+        return DialogSnapshot(texts, buttons)
     }
 
     private suspend fun enterPatrolFromHome(ctx: Context, svc: AutoService): Boolean {
