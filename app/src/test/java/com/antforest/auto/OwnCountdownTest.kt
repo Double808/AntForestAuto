@@ -6,21 +6,45 @@ import org.junit.Test
 class OwnCountdownTest {
     @Test fun fortyMinutesFromObservation() {
         val start = (7 * 60 + 5) * 60_000L
-        for (label in listOf("还剩 40：00", "40分钟", "00:40:00", "40分0秒后可收取")) {
-            val item = CountdownEntry("自己", start + OwnCountdown.duration(label)!!, label, start, true)
-            assertEquals((7 * 60 + 45) * 60_000L + 1000, OwnCountdown.wakeAt(item, start))
+        for (label in listOf(
+            "还剩 40：00",
+            "可收取40:00",
+            "可收取 40:00",
+            "10g 可收取40:00",
+            "可收40:00",
+            "40分钟",
+            "00:40:00",
+            "40分0秒后可收取"
+        )) {
+            val dur = OwnCountdown.duration(label)
+            assertEquals("label=$label", 40 * 60_000L, dur)
+            val item = CountdownEntry("自己", start + dur!!, label, start, true)
+            assertEquals((7 * 60 + 45) * 60_000L - OwnCountdown.OWN_LEAD_MS, OwnCountdown.wakeAt(item, start))
         }
+        assertEquals(9 * 60_000L + 21_000L, OwnCountdown.duration("可收取09:21"))
         assertEquals(3_723_000L, OwnCountdown.duration("1小时2分3秒"))
-        for (text in listOf("40g", "00:00", "10:62", "3天", "还剩", "排行榜")) {
-            assertNull(OwnCountdown.duration(text))
+        for (text in listOf("40g", "00:00", "10:62", "3天", "还剩8天", "7天长效双击卡将在3天后过期", "还剩", "排行榜")) {
+            assertNull("should reject $text", OwnCountdown.duration(text))
         }
+    }
+
+    @Test fun wakeAtLeadsOwnMaturityAndHandlesEdgeCases() {
+        val now = 1_000_000L
+        val farOwn = CountdownEntry("自己", now + 60_000L, "可收取01:00", now, true)
+        assertEquals(now + 45_000L, OwnCountdown.wakeAt(farOwn, now))
+
+        val imminentOwn = CountdownEntry("自己", now + 5_000L, "可收取00:05", now, true)
+        assertEquals(now + 3_000L, OwnCountdown.wakeAt(imminentOwn, now))
+
+        val overdueOwn = CountdownEntry("自己", now - 1_000L, "可收取00:01", now - 2_000L, true)
+        assertEquals(now + 60_000L, OwnCountdown.wakeAt(overdueOwn, now))
     }
 
     @Test fun preserveOwnTimesAlongsideLegacyFriends() {
         val a = CountdownEntry("自己", 2400000, "40:00", 0, true)
         val b = a.copy(matureAtMillis = 3000000)
         val friend = CountdownEntry("自己", 2500000, "41:40", 0)
-        val merged = OwnCountdown.merge(listOf(friend, a), listOf(a.copy(matureAtMillis = 2400500), b), 5000)
+        val merged = OwnCountdown.merge(listOf(friend, a), listOf(a.copy(matureAtMillis = 2402000), b), 5000)
         assertEquals(listOf(a, friend, b), merged)
         assertEquals(2488000L, OwnCountdown.wakeAt(friend, 5000))
     }

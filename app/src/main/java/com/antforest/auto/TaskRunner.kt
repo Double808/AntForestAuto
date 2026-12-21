@@ -24,7 +24,7 @@ object TaskRunner {
         val scheduledSnipe = task == "countdown_snipe" && source == "alarm"
         if (scheduledSnipe) {
             mutex.lock()
-            val cutoff = System.currentTimeMillis() + 13_000
+            val cutoff = System.currentTimeMillis() + 25_000
             if (!Config.snipeEnabled(ctx) || CountdownStore.entries.value.none { it.matureAtMillis <= cutoff }) {
                 mutex.unlock()
                 CountdownStore.scheduleNextSnipe(ctx)
@@ -169,25 +169,59 @@ object TaskRunner {
             val doubleClick = CollectEngine.detectDoubleClickActive(ctx, ownTexts)
             AppLog.i("双击卡状态: active=$doubleClick (模式=${Config.doubleClickMode(ctx)})")
 
-            if (collectOwn && scanCountdowns && !runM3) {
-                val next = CountdownStore.entries.value.firstOrNull()?.matureAtMillis
-                val wait = (next ?: 0L) + 1000 - System.currentTimeMillis()
-                if (wait in 1..14_000L) delay(wait)
+            val nowBeforeCollect = System.currentTimeMillis()
+            val dueOwn = CountdownStore.entries.value
+                .filter { it.own && it.matureAtMillis in (nowBeforeCollect - 3_000L)..(nowBeforeCollect + 25_000L) }
+                .minByOrNull { it.matureAtMillis }
+            val nextDue = dueOwn ?: CountdownStore.entries.value
+                .filter { it.matureAtMillis in (nowBeforeCollect - 3_000L)..(nowBeforeCollect + 25_000L) }
+                .minByOrNull { it.matureAtMillis }
+
+            if (collectOwn && scanCountdowns && !runM3 && nextDue != null) {
+                val targetAt = if (nextDue.own) nextDue.matureAtMillis else nextDue.matureAtMillis + 500L
+                val wait = targetAt - System.currentTimeMillis()
+                if (wait in 1..25_000L) {
+                    AppLog.i("等待${if (nextDue.own) "自己" else "好友"}能量成熟 (${wait}ms) @ ${nextDue.formatTime()}")
+                    delay(wait)
+                }
             }
-            if (collectOwn || scanCountdowns) CollectEngine.scanOwnCountdowns(ctx, svc)
+
             var ownClicks = 0
             if (collectOwn) {
-                val collectAt = System.currentTimeMillis()
-                ownClicks = CollectEngine.collectCurrentForest(svc, isFriend = false, doubleClick = false)
-                CountdownStore.consumeDue(ctx, collectAt, ownOnly = !scanCountdowns)
-                CountdownStore.scheduleNextSnipe(ctx)
+                if (dueOwn != null) {
+                    val deadline = maxOf(dueOwn.matureAtMillis + 4_500L, System.currentTimeMillis() + 2_500L)
+                    while (true) {
+                        ownClicks += CollectEngine.collectCurrentForest(svc, isFriend = false, doubleClick = false)
+                        if (ownClicks > 0 || System.currentTimeMillis() >= deadline) break
+                        delay(650)
+                    }
+                } else {
+                    ownClicks = CollectEngine.collectCurrentForest(svc, isFriend = false, doubleClick = false)
+                }
+                val consumeAt = if (ownClicks > 0 && dueOwn != null) {
+                    maxOf(System.currentTimeMillis(), dueOwn.matureAtMillis)
+                } else {
+                    System.currentTimeMillis()
+                }
+                CountdownStore.consumeDue(ctx, consumeAt, ownOnly = !scanCountdowns)
                 AppLog.i("自己森林收取完成: 点击 $ownClicks 次")
             }
+            if (collectOwn || scanCountdowns) CollectEngine.scanOwnCountdowns(ctx, svc)
+            if (collectOwn) CountdownStore.scheduleNextSnipe(ctx)
+
+            val nextOwnSoonMs = if (!runM3) {
+                CountdownStore.entries.value
+                    .filter { it.own }
+                    .minOfOrNull { it.matureAtMillis - System.currentTimeMillis() }
+                    ?.takeIf { it in 1..90_000L }
+            } else null
 
             var friendVisits = 0
             var friendClicks = 0
             var aborted = false
-            if (steal) {
+            if (nextOwnSoonMs != null) {
+                AppLog.i("下一颗自己能量将在 ${nextOwnSoonMs / 1000}s 后成熟，跳过本轮好友偷取以防阻塞")
+            } else if (steal) {
                 val (v, c, ab) = CollectEngine.stealFriends(ctx, svc, doubleClickHint = doubleClick)
                 friendVisits = v
                 friendClicks = c
@@ -196,7 +230,7 @@ object TaskRunner {
             }
 
             var cdFound = 0
-            if (scanCountdowns && !aborted) {
+            if (scanCountdowns && !aborted && nextOwnSoonMs == null) {
                 // 重新直达自己森林主页，保证从顶部开始往下滑进入排行榜
                 if (steal && friendVisits > 0) {
                     val (reEntered, _) = openOwnForest(ctx, svc)

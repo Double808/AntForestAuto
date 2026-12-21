@@ -55,21 +55,30 @@ object CollectEngine {
     suspend fun scanOwnCountdowns(ctx: Context, svc: AutoService) {
         if (svc.activePackage() != AlipayPage.PKG || readPageTitle(svc).endsWith("的蚂蚁森林")) return
         val bmp = svc.screenshot() ?: return
+        val w = bmp.width
+        val h = bmp.height
         val capturedAt = System.currentTimeMillis()
         val items = try {
-            val sky = Rect(bmp.width / 20, bmp.height * 18 / 100, bmp.width * 94 / 100, bmp.height * 38 / 100)
+            val sky = Rect(w * 4 / 100, h * 17 / 100, w * 96 / 100, h * 42 / 100)
             Vision.ocr(bmp, sky)
         } finally {
             bmp.recycle()
         }
         val own = items.mapNotNull { item ->
+            val rx = item.bounds.exactCenterX() / w
+            val ry = item.bounds.exactCenterY() / h
+            if ((rx > 0.80f && ry < 0.28f) || (rx < 0.45f && ry < 0.19f)) return@mapNotNull null
             val duration = OwnCountdown.duration(item.text) ?: return@mapNotNull null
             CountdownEntry("自己", capturedAt + duration, item.text, capturedAt, own = true)
         }
         if (own.isNotEmpty()) {
             CountdownStore.upsertAll(ctx, own)
-            AppLog.i("自己森林发现 ${own.size} 个倒计时，最早成熟 ${own.minBy { it.matureAtMillis }.formatTime()}")
+            val detail = own.sortedBy { it.matureAtMillis }
+                .joinToString(", ") { "${it.rawText}→${it.formatTime()}" }
+            AppLog.i("自己森林发现 ${own.size} 个倒计时: $detail")
             CountdownStore.scheduleNextSnipe(ctx)
+        } else if (items.isNotEmpty()) {
+            AppLog.i("自己森林天空区未发现倒计时，OCR=${items.take(8).joinToString(" | ") { it.text }}")
         }
     }
 
