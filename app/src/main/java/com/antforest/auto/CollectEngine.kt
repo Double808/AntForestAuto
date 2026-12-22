@@ -133,6 +133,15 @@ object CollectEngine {
                 Human.tap(svc, ball.x, ball.y, jitterPx = 10f)
                 totalClicks++
                 Human.sleep(230, 420)
+                if (!isFriend) {
+                    val title = readPageTitle(svc)
+                    if (title.isNotEmpty() && title != "蚂蚁森林") {
+                        AppLog.w("自己森林点击 (${ball.x.toInt()},${ball.y.toInt()}) 后误入页面 [title=$title]，执行返回")
+                        svc.back()
+                        Human.sleep(900, 1200)
+                        return totalClicks
+                    }
+                }
             }
 
             if (round < maxRounds) {
@@ -146,8 +155,9 @@ object CollectEngine {
      * 好友森林专属高效收取：
      * 1) 顺手采集该好友树上「还剩 MM:SS」倒计时球写入 CountdownStore
      * 2) 优先识别右侧黄色「一键收」按钮（位于 1v1 挑战下方 y∈[0.48, 0.68]）：
-     *    - 非双击卡：点 1 次
-     *    - 双击卡生效：点 1 次 → 等 900~1200ms → 再点第 2 次，2 次点完收净全部能量！
+     *    - 第 1 次点击后，只要模式不是 OFF，均等待 950~1250ms 后复查「一键收」是否仍在：
+     *      - 仍在：说明双击卡可继续收取（兼容通知栏被「我的森林消息」覆盖导致的 AUTO 漏判），执行第 2 次点击
+     *      - 已消失：说明已收净或触发支付宝机制仅允许收 1 次，直接结束不盲点
      * 3) 若该页未展示「一键收」，自动降级为天空区逐球收取。
      */
     private suspend fun collectFriendForestSmart(
@@ -188,14 +198,30 @@ object CollectEngine {
         }
 
         if (oneKeyBtn != null) {
-            AppLog.i("好友 [$friendName] 命中「一键收」@ ${oneKeyBtn.toShortString()}，执行${if (doubleClick) "2次(双击卡)" else "1次"}收取")
+            val allowSecondCheck = doubleClick || Config.doubleClickMode(ctx) != "OFF"
+            AppLog.i("好友 [$friendName] 命中「一键收」@ ${oneKeyBtn.toShortString()}，执行第1次收取 (双击卡=$doubleClick, 二次复查=$allowSecondCheck)")
             Human.tapRect(svc, oneKeyBtn)
             var clicks = 1
-            if (doubleClick) {
-                Human.sleep(900, 1150)
-                Human.tapRect(svc, oneKeyBtn)
-                clicks++
-                AppLog.i("好友 [$friendName] 双击卡第2次「一键收」完成")
+            if (allowSecondCheck) {
+                Human.sleep(950, 1250)
+                if (svc.activePackage() == AlipayPage.PKG) {
+                    val bmp2 = svc.screenshot()
+                    val secondBtn = if (bmp2 != null) {
+                        try {
+                            val r2 = Rect((bmp2.width * 0.65f).toInt(), (bmp2.height * 0.48f).toInt(), bmp2.width, (bmp2.height * 0.68f).toInt())
+                            Vision.findOcr(Vision.ocr(bmp2, r2), "一键收", "一键收取")?.bounds
+                        } finally {
+                            bmp2.recycle()
+                        }
+                    } else null
+                    if (secondBtn != null) {
+                        Human.tapRect(svc, secondBtn)
+                        clicks++
+                        AppLog.i("好友 [$friendName] 复查仍存在「一键收」，完成第2次收取")
+                    } else {
+                        AppLog.i("好友 [$friendName] 复查「一键收」已消失，本次仅收取1次")
+                    }
+                }
             }
             return clicks to countdownsHarvested
         }

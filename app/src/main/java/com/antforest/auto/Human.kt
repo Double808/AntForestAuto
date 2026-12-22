@@ -37,8 +37,12 @@ object Human {
     suspend fun tapRect(svc: AutoService, r: Rect): Boolean {
         val jx = (r.width() * 0.18f).coerceIn(4f, 18f)
         val jy = (r.height() * 0.18f).coerceIn(4f, 14f)
-        val tx = (r.exactCenterX() + gaussian(jx * 0.5f).coerceIn(-jx, jx)).coerceIn(r.left + 2f, r.right - 2f)
-        val ty = (r.exactCenterY() + gaussian(jy * 0.5f).coerceIn(-jy, jy)).coerceIn(r.top + 2f, r.bottom - 2f)
+        val minX = if (r.width() > 4) r.left + 2f else r.left.toFloat()
+        val maxX = if (r.width() > 4) r.right - 2f else r.right.toFloat().coerceAtLeast(minX)
+        val minY = if (r.height() > 4) r.top + 2f else r.top.toFloat()
+        val maxY = if (r.height() > 4) r.bottom - 2f else r.bottom.toFloat().coerceAtLeast(minY)
+        val tx = (r.exactCenterX() + gaussian(jx * 0.5f).coerceIn(-jx, jx)).coerceIn(minX, maxX)
+        val ty = (r.exactCenterY() + gaussian(jy * 0.5f).coerceIn(-jy, jy)).coerceIn(minY, maxY)
         val dur = Random.nextLong(48L, 102L)
         return svc.tap(tx, ty, dur)
     }

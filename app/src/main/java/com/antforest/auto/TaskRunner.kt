@@ -205,6 +205,17 @@ object TaskRunner {
                 }
                 CountdownStore.consumeDue(ctx, consumeAt, ownOnly = !scanCountdowns)
                 AppLog.i("自己森林收取完成: 点击 $ownClicks 次")
+                // 若收自己球时误点了活动气泡跳出森林首页（如「我的活力值」），先返回并确认回到首页
+                if (ownClicks > 0) {
+                    val textsAfter = svc.collectTexts(AlipayPage.PKG)
+                    val titleAfter = CollectEngine.readPageTitle(svc)
+                    val leftHome = (titleAfter.isNotEmpty() && titleAfter != "蚂蚁森林") ||
+                        textsAfter.any { it.contains("我的活力值") || it.contains("限时挑战") }
+                    if (leftHome) {
+                        AppLog.w("收自己后检测到离开森林首页 [title=$titleAfter]，重新回到蚂蚁森林")
+                        openOwnForest(ctx, svc)
+                    }
+                }
             }
             if (collectOwn || scanCountdowns) CollectEngine.scanOwnCountdowns(ctx, svc)
             if (collectOwn) CountdownStore.scheduleNextSnipe(ctx)
