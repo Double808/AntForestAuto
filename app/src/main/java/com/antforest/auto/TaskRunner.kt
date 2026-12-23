@@ -84,8 +84,9 @@ object TaskRunner {
         var state = PageState.NOT_ALIPAY
         var last: PageState? = null
         var texts: List<String> = emptyList()
+        var splashRetried = false
 
-        while (System.currentTimeMillis() - tLaunch < 22_000L) {
+        while (System.currentTimeMillis() - tLaunch < 24_000L) {
             delay(800)
             val pkg = svc.activePackage()
             texts = svc.collectTexts(AlipayPage.PKG)
@@ -97,6 +98,16 @@ object TaskRunner {
             if (state == PageState.FOREST || state == PageState.KICKED ||
                 state == PageState.LOGIN || state == PageState.VERIFY
             ) break
+            // 支付宝偶发卡在纯白启动页 (state=ALIPAY_OTHER, texts=0)，10s 后回桌面重发一次 Scheme 自愈
+            if (!splashRetried && state == PageState.ALIPAY_OTHER && texts.isEmpty() &&
+                System.currentTimeMillis() - tLaunch >= 10_000L
+            ) {
+                splashRetried = true
+                AppLog.w("支付宝疑似卡在启动页 (texts=0)，回桌面重新直达蚂蚁森林")
+                svc.home()
+                delay(700)
+                ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+            }
         }
 
         if (state == PageState.KICKED || state == PageState.LOGIN || state == PageState.VERIFY) {

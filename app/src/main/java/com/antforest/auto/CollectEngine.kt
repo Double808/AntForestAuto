@@ -52,33 +52,53 @@ object CollectEngine {
         return null
     }
 
+    private val OWN_OVERLAY_KW = listOf("我的活力值", "限时挑战", "稍等片刻", "日挑战", "去兑换", "去兌換")
+    private val FRIEND_REVIVE_POPUP_KW = listOf(
+        "复活能量", "激活好友", "帮好友复活", "帮TA复活", "帮TA激活",
+        "立即复活", "立即激活", "去复活", "确认复活", "确认激活",
+        "发消息提醒", "提醒TA收"
+    )
+    private val POPUP_DISMISS_EXACT = setOf(
+        "取消", "暂不", "不了", "放弃", "关闭", "我知道了", "以后再说", "残忍拒绝", "关闭弹窗"
+    )
+
     suspend fun scanOwnCountdowns(ctx: Context, svc: AutoService) {
-        if (svc.activePackage() != AlipayPage.PKG || readPageTitle(svc).endsWith("的蚂蚁森林")) return
-        val bmp = svc.screenshot() ?: return
-        val w = bmp.width
-        val h = bmp.height
-        val capturedAt = System.currentTimeMillis()
-        val items = try {
-            val sky = Rect(w * 4 / 100, h * 17 / 100, w * 96 / 100, h * 42 / 100)
-            Vision.ocr(bmp, sky)
-        } finally {
-            bmp.recycle()
-        }
-        val own = items.mapNotNull { item ->
-            val rx = item.bounds.exactCenterX() / w
-            val ry = item.bounds.exactCenterY() / h
-            if ((rx > 0.80f && ry < 0.28f) || (rx < 0.45f && ry < 0.19f)) return@mapNotNull null
-            val duration = OwnCountdown.duration(item.text) ?: return@mapNotNull null
-            CountdownEntry("自己", capturedAt + duration, item.text, capturedAt, own = true)
-        }
-        if (own.isNotEmpty()) {
-            CountdownStore.upsertAll(ctx, own)
-            val detail = own.sortedBy { it.matureAtMillis }
-                .joinToString(", ") { "${it.rawText}→${it.formatTime()}" }
-            AppLog.i("自己森林发现 ${own.size} 个倒计时: $detail")
-            CountdownStore.scheduleNextSnipe(ctx)
-        } else if (items.isNotEmpty()) {
-            AppLog.i("自己森林天空区未发现倒计时，OCR=${items.take(8).joinToString(" | ") { it.text }}")
+        repeat(2) { attempt ->
+            if (svc.activePackage() != AlipayPage.PKG || readPageTitle(svc).endsWith("的蚂蚁森林")) return
+            val bmp = svc.screenshot() ?: return
+            val w = bmp.width
+            val h = bmp.height
+            val capturedAt = System.currentTimeMillis()
+            val items = try {
+                val sky = Rect(w * 4 / 100, h * 17 / 100, w * 96 / 100, h * 42 / 100)
+                Vision.ocr(bmp, sky)
+            } finally {
+                bmp.recycle()
+            }
+            val ocrSummary = items.joinToString(" | ") { it.text }
+            if (attempt == 0 && OWN_OVERLAY_KW.any { ocrSummary.contains(it) }) {
+                AppLog.w("自己森林天空区疑似被弹窗/活动页遮挡，返回重试: OCR=${items.take(6).joinToString(" | ") { it.text }}")
+                svc.back()
+                Human.sleep(1000, 1400)
+                return@repeat
+            }
+            val own = items.mapNotNull { item ->
+                val rx = item.bounds.exactCenterX() / w
+                val ry = item.bounds.exactCenterY() / h
+                if ((rx > 0.80f && ry < 0.28f) || (rx < 0.45f && ry < 0.19f)) return@mapNotNull null
+                val duration = OwnCountdown.duration(item.text) ?: return@mapNotNull null
+                CountdownEntry("自己", capturedAt + duration, item.text, capturedAt, own = true)
+            }
+            if (own.isNotEmpty()) {
+                CountdownStore.upsertAll(ctx, own)
+                val detail = own.sortedBy { it.matureAtMillis }
+                    .joinToString(", ") { "${it.rawText}→${it.formatTime()}" }
+                AppLog.i("自己森林发现 ${own.size} 个倒计时: $detail")
+                CountdownStore.scheduleNextSnipe(ctx)
+            } else if (items.isNotEmpty()) {
+                AppLog.i("自己森林天空区未发现倒计时，OCR=${items.take(8).joinToString(" | ") { it.text }}")
+            }
+            return
         }
     }
 
@@ -98,6 +118,60 @@ object CollectEngine {
             "OFF" -> false
             else -> texts.any { it.contains("双击卡") && !it.contains("已过期") }
         }
+    }
+
+    /**
+     * 检测并关闭好友页弹出的复活能量/阻塞弹窗（不激活复活，直接关掉以防卡死后续偷取）。
+     * @param forceBackIfNone 为 true 时，即便控件树未命中弹窗（如纯 Canvas 弹窗）也会尝试返回关闭。
+     */
+    private suspend fun dismissFriendPopup(svc: AutoService, forceBackIfNone: Boolean = false): Boolean {
+        val dm = svc.resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        val minPopupTop = (h * 0.15f).toInt()
+        val maxPopupTop = (h * 0.85f).toInt()
+
+        val hasAlertDialog = svc.findNode(AlipayPage.PKG) { n ->
+            n.isVisibleToUser && n.className?.toString()?.endsWith("AlertDialog") == true
+        } != null
+
+        val hasReviveNode = !hasAlertDialog && svc.findNode(AlipayPage.PKG) { n ->
+            if (!n.isVisibleToUser) return@findNode false
+            val text = n.text?.toString()?.trim().orEmpty()
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val hit = FRIEND_REVIVE_POPUP_KW.any { kw -> text.contains(kw) || desc.contains(kw) }
+            if (!hit) return@findNode false
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            r.top in minPopupTop..maxPopupTop && r.width() > 20 && r.height() > 20
+        } != null
+
+        if (!hasAlertDialog && !hasReviveNode && !forceBackIfNone) return false
+
+        val dismissBtn = svc.findNode(AlipayPage.PKG) { n ->
+            if (!n.isVisibleToUser || !n.isClickable) return@findNode false
+            val text = n.text?.toString()?.trim().orEmpty()
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val match = text in POPUP_DISMISS_EXACT || desc in POPUP_DISMISS_EXACT || desc.contains("关闭")
+            if (!match) return@findNode false
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            r.top > minPopupTop && r.width() in 20..(w * 85 / 100) && r.height() in 20..(h * 15 / 100)
+        }
+        if (dismissBtn != null) {
+            val label = dismissBtn.first.text?.toString()?.trim()?.ifEmpty {
+                dismissBtn.first.contentDescription?.toString()?.trim()
+            } ?: "关闭"
+            AppLog.w("好友页检测到弹窗，点击关闭按钮 [$label] @ ${dismissBtn.second.toShortString()}")
+            Human.tapRect(svc, dismissBtn.second)
+            Human.sleep(650, 950)
+            return true
+        }
+
+        AppLog.w("好友页检测到弹窗/阻塞 (dialog=$hasAlertDialog, revive=$hasReviveNode)，执行返回关闭")
+        svc.back()
+        Human.sleep(750, 1050)
+        return true
     }
 
     /** 收取自己森林的能量球（最多 2 轮确认收净）。 */
@@ -139,6 +213,18 @@ object CollectEngine {
                         AppLog.w("自己森林点击 (${ball.x.toInt()},${ball.y.toInt()}) 后误入页面 [title=$title]，执行返回")
                         svc.back()
                         Human.sleep(900, 1200)
+                        return totalClicks
+                    }
+                } else {
+                    val title = readPageTitle(svc)
+                    if (title.isNotEmpty() && !title.endsWith("的蚂蚁森林")) {
+                        AppLog.w("好友森林点击 (${ball.x.toInt()},${ball.y.toInt()}) 后误入页面 [title=$title]，执行返回")
+                        svc.back()
+                        Human.sleep(900, 1200)
+                        return totalClicks
+                    }
+                    if (dismissFriendPopup(svc, forceBackIfNone = false)) {
+                        AppLog.w("好友森林点击后触发复活/阻塞弹窗，已关闭并跳过该好友剩余球")
                         return totalClicks
                     }
                 }
@@ -277,6 +363,24 @@ object CollectEngine {
         return try {
             // 检查是否已无更多好友
             val midOcr = Vision.ocr(bmp, Rect(0, (h * 0.35f).toInt(), w, (h * 0.96f).toInt()))
+            // 若当前被复活能量等弹窗遮挡，先关闭弹窗再上划切好友，避免上划被弹窗吞掉
+            if (midOcr.any { item -> FRIEND_REVIVE_POPUP_KW.any { kw -> item.text.contains(kw) } }) {
+                AppLog.w("切好友前 OCR 检测到复活/阻塞弹窗，先关闭再切换")
+                val ocrDismiss = midOcr.firstOrNull { it.text.trim() in POPUP_DISMISS_EXACT }
+                if (ocrDismiss != null) {
+                    Human.tapRect(svc, ocrDismiss.bounds)
+                    Human.sleep(650, 950)
+                } else {
+                    dismissFriendPopup(svc, forceBackIfNone = true)
+                }
+                val afterTitle = readPageTitle(svc)
+                if (afterTitle == "蚂蚁森林") {
+                    AppLog.i("关闭弹窗后已回到自己森林，结束偷取")
+                    return false
+                }
+                Human.swipe(svc, w * 0.5f, h * 0.78f, w * 0.5f, h * 0.22f, 280, 420)
+                return true
+            }
             if (midOcr.any { it.text.contains("没有更多") || it.text.contains("能量已被收完") || it.text.contains("返回我的森林") }) {
                 AppLog.i("检测到没有更多可收好友")
                 return false
@@ -353,13 +457,25 @@ object CollectEngine {
             val curTitle = readPageTitle(svc).ifEmpty { "好友#$step" }
             val friendName = curTitle.removeSuffix("的蚂蚁森林")
 
-            // 防原地死循环：连续 2 次停在同一个好友则判定已无更多可偷好友
+            // 防原地死循环：首次停留在同一好友时先尝试关闭可能存在的弹窗并重试切换；连续 2 次仍未切换再判定结束
             if (curTitle == lastFriendTitle) {
                 sameFriendCount++
-                if (sameFriendCount >= 1) {
-                    AppLog.i("连续停留在 [$friendName]，判定已无更多可偷好友，结束偷取")
-                    break
+                if (sameFriendCount == 1) {
+                    AppLog.w("停留在 [$friendName]，尝试关闭可能存在的弹窗并重试切换下一位好友")
+                    dismissFriendPopup(svc, forceBackIfNone = true)
+                    val afterTitle = readPageTitle(svc)
+                    if (afterTitle == "蚂蚁森林") {
+                        AppLog.i("关闭弹窗返回后已回到自己森林，结束偷取")
+                        break
+                    }
+                    if (afterTitle == curTitle || afterTitle.isEmpty()) {
+                        if (!goToNextFriend(svc)) break
+                        Human.sleep(2000, 2700)
+                    }
+                    continue
                 }
+                AppLog.i("连续停留在 [$friendName]，判定已无更多可偷好友，结束偷取")
+                break
             } else {
                 lastFriendTitle = curTitle
                 sameFriendCount = 0

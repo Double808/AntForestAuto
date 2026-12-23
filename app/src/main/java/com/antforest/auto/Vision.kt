@@ -66,6 +66,7 @@ object Vision {
 
     private val BALL_GRAM_REGEX = Regex("^(\\d{1,4})\\s*[gG克]$")
     private val UNRIPE_TIME_REGEX = Regex("还剩|\\d{1,2}:\\d{2}")
+    private val REVIVE_LABEL_REGEX = Regex("复活|激活|过期|帮TA")
 
     /**
      * 能量球双模检测（HSV 亮绿圆斑 + OCR "\d+g" 融合去重）。
@@ -151,22 +152,34 @@ object Vision {
             }
         }
 
-        // 2) 叠加 OCR 扫描 ROI：记录未成熟「还剩 MM:SS」位置并剔除，同时补漏带 "\d+g" 的球
-        val ocrItems = ocr(bitmap, roi)
+        // 2) 叠加 OCR 扫描 ROI（底部略向下扩至 0.40 以捕获球下方「复活能量/还剩」标签）：
+        //    剔除未成熟倒计时球与好友复活能量球，同时补漏带 "\d+g" 的球
+        val ocrRoi = Rect(roi.left, roi.top, roi.right, (h * 0.40f).toInt())
+        val ocrItems = ocr(bitmap, ocrRoi)
         val unripeCenters = ocrItems
             .filter { UNRIPE_TIME_REGEX.containsMatchIn(it.text) || OwnCountdown.duration(it.text) != null }
             .map { PointF(it.bounds.exactCenterX(), it.bounds.exactCenterY()) }
+        val reviveCenters = ocrItems
+            .filter { REVIVE_LABEL_REGEX.containsMatchIn(it.text) }
+            .map { PointF(it.bounds.exactCenterX(), it.bounds.exactCenterY()) }
 
-        // 剔除与「还剩 MM:SS」重叠的未成熟球
-        candidates.removeAll { b -> unripeCenters.any { u -> hypot(b.x - u.x, b.y - u.y) < w * 0.11f } }
+        fun isNearRevive(x: Float, y: Float): Boolean =
+            reviveCenters.any { r -> abs(x - r.x) < w * 0.085f && (r.y - y) in (-w * 0.08f)..(w * 0.14f) }
+
+        // 剔除与「还剩 MM:SS」或「复活/激活」标签重叠的球
+        candidates.removeAll { b ->
+            unripeCenters.any { u -> hypot(b.x - u.x, b.y - u.y) < w * 0.11f } || isNearRevive(b.x, b.y)
+        }
 
         for (item in ocrItems) {
             val clean = item.text.replace(" ", "")
             if (BALL_GRAM_REGEX.matches(clean)) {
                 val cx = item.bounds.exactCenterX()
                 val cy = item.bounds.exactCenterY()
+                if (cy > roi.bottom) continue
                 if (isExcludedBadge(cx, cy, w, h)) continue
                 if (unripeCenters.any { u -> hypot(cx - u.x, cy - u.y) < w * 0.11f }) continue
+                if (isNearRevive(cx, cy)) continue
                 val existingIdx = candidates.indexOfFirst { hypot(it.x - cx, it.y - cy) < w * 0.09f }
                 if (existingIdx >= 0) {
                     candidates[existingIdx] = candidates[existingIdx].copy(label = clean)

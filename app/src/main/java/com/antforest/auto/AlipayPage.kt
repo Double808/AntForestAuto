@@ -75,7 +75,8 @@ object AuthGuard {
      */
     suspend fun attemptRelogin(ctx: Context, svc: AutoService): Boolean {
         AppLog.i("AuthGuard: 开始执行自动重登...")
-        repeat(6) { step ->
+        var tappedTrustLogin = false
+        repeat(8) { step ->
             val texts = svc.collectTexts(AlipayPage.PKG)
             val state = AlipayPage.classify(svc.activePackage(), texts)
             if (state == PageState.VERIFY) {
@@ -95,7 +96,15 @@ object AuthGuard {
             if (trustBtn != null && trustBtn.second.width() > 40) {
                 AppLog.i("AuthGuard: 命中信任设备一键登录，点击「${trustBtn.first.text}」@ ${trustBtn.second.toShortString()}")
                 Human.tapRect(svc, trustBtn.second)
+                tappedTrustLogin = true
                 Human.sleep(3200, 4500)
+                return@repeat
+            }
+
+            // 已点过一键登录且正在过启动/过渡页（texts 为空或很少），继续等待而不是误判失败
+            if (tappedTrustLogin && (state == PageState.ALIPAY_OTHER || state == PageState.NOT_ALIPAY)) {
+                AppLog.i("AuthGuard: 一键登录后等待页面过渡 (step=${step + 1}, state=$state, texts=${texts.size})")
+                Human.sleep(1800, 2400)
                 return@repeat
             }
 
@@ -116,7 +125,7 @@ object AuthGuard {
             // 2) 回退密码登录：需要本地已保存密码
             val pwd = CredentialStore.loadPassword(ctx)
             if (pwd.isNullOrEmpty()) {
-                AppLog.w("AuthGuard: 当前非一键信任登录页且未保存登录密码，跳过自动重登")
+                AppLog.w("AuthGuard: 当前非一键信任登录页且未保存登录密码，跳过自动重登 (state=$state, texts=${texts.size})")
                 return false
             }
 
