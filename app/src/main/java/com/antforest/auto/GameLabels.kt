@@ -30,6 +30,7 @@ internal object GameLabels {
     private val freeClaimLabels = setOf("领取", "立即领取", "去领取", "兑换", "立即兑换")
     private val patrolSafeActions = listOf(
         "暂不设置",
+        "暂存道具", "放弃道具",
         "追寻踪迹", "跳过", "继续前进", "继续探索",
         "开心收下", "收下拼图", "收下能量", "收下奖励",
         "领取奖励", "立即领取", "领取", "收下",

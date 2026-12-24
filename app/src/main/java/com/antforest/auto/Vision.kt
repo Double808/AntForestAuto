@@ -193,12 +193,13 @@ object Vision {
         return candidates.sortedBy { it.x }
     }
 
-    /** 过滤右上角 "1t / 96次 / 还剩xx天" 徽章以及左上角头像区。 */
+    /** 过滤右上角 "1t / 96次 / 还剩xx天" 徽章、左上角个人信息卡片及左上角日常挑战/活力值图标 (262,514)。 */
     private fun isExcludedBadge(x: Float, y: Float, w: Int, h: Int): Boolean {
         val rx = x / w
         val ry = y / h
         if (rx > 0.80f && ry < 0.28f) return true // 右上角 1t 徽章
         if (rx < 0.45f && ry < 0.19f) return true // 左上角个人信息卡片
+        if (rx < 0.30f && ry < 0.235f) return true // 左上角活动/限时挑战气泡 (实测 262~264, 508~516)
         return false
     }
 

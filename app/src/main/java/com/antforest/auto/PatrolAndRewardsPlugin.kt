@@ -26,7 +26,8 @@ object PatrolAndRewardsPlugin {
         }
         waitPatrolReady(svc)
 
-        val fallbackPopupKws = setOf("开心收下", "收下拼图", "领取奖励", "立即领取", "我知道了", "继续前进", "收下", "好的")
+        val fallbackPopupKws = setOf("暂存道具", "放弃道具", "跳过", "开心收下", "收下拼图", "领取奖励", "立即领取", "我知道了", "继续前进", "收下", "好的")
+        val ocrOverlayKws = listOf("暂存道具", "放弃道具", "跳过", "追寻踪迹", "暂不设置", "开心收下", "我知道了")
         val progress = PatrolProgress()
         var rolls = 0
         var unknownDialogStreak = 0
@@ -111,6 +112,7 @@ object PatrolAndRewardsPlugin {
             // 3) 地图主界面：读取 GO 按钮与右上角剩余步数角标
             val go = findGoButton(svc)
             val bmp = svc.screenshot() ?: break
+            var overlayAction: Pair<String, Rect>? = null
             val items = try {
                 val w = bmp.width
                 val h = bmp.height
@@ -118,9 +120,27 @@ object PatrolAndRewardsPlugin {
                 val roi = if (go != null) Rect(
                     go.centerX(), go.top - go.height() / 3, go.right + go.width() / 8, go.top + go.height() / 3
                 ) else Rect(w / 4, h * 70 / 100, w * 78 / 100, h * 84 / 100)
-                Vision.ocr(bmp, roi)
+                val badgeItems = Vision.ocr(bmp, roi)
+                // 若 GO 按钮不可见或角标读不到（例如全屏「匹配到巡护伙伴/跳过」或道具遮罩覆盖在地图上），扫下半屏 OCR 兜底
+                if (go == null || GameLabels.steps(badgeItems.map { it.text }) == null) {
+                    val lower = Vision.ocr(bmp, Rect(0, h * 50 / 100, w, h * 92 / 100))
+                    for (kw in ocrOverlayKws) {
+                        val hit = lower.firstOrNull { it.text.trim() == kw }
+                        if (hit != null) {
+                            overlayAction = kw to hit.bounds
+                            break
+                        }
+                    }
+                }
+                badgeItems
             } finally {
                 bmp.recycle()
+            }
+            if (overlayAction != null) {
+                AppLog.i("保护地巡护: OCR 遮罩处理 [${overlayAction.first}]")
+                Human.tapRect(svc, overlayAction.second)
+                Human.sleep(1600, 2400)
+                continue
             }
             val target = go ?: items.firstOrNull {
                 it.text.trimEnd('!', '！').equals("Go", ignoreCase = true)

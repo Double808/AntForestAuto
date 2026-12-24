@@ -6,6 +6,43 @@ internal object OwnCountdown {
     internal const val OWN_LEAD_MS = 15_000L
     private val clock = Regex("""(?<!\d)(?:(\d{1,2}):)?(\d{1,2}):([0-5]\d)(?!\d)""")
     private val units = Regex("""(?:(\d{1,2})小时)?(?:(\d{1,3})分(?:钟)?)?(?:(\d{1,2})秒)?""")
+    private val compactMmSs = Regex("""^(\d{2})([0-5]\d)$""")
+    private val hintLabels = setOf("还剩", "剩余", "可收取", "可收", "距离成熟", "距成熟")
+
+    fun isHintLabel(text: String): Boolean =
+        text.filterNot(Char::isWhitespace) in hintLabels
+
+    /**
+     * 当上一行 OCR 明确是「还剩 / 可收取」标签时，对紧邻下行的模糊时间串做容错解析：
+     * 兼容 ML Kit 常见误识（O→0, I/l→1, .→:, 丢失冒号如 O602 → 06:02）。
+     */
+    fun durationAfterHint(text: String): Long? {
+        duration(text)?.let { return it }
+        val raw = text.filterNot(Char::isWhitespace)
+        if (raw.isEmpty() || raw.contains("天") || raw.contains("过期") || raw.endsWith("g", ignoreCase = true) || raw.endsWith("次")) {
+            return null
+        }
+        val normalized = buildString(raw.length) {
+            for (ch in raw) {
+                append(
+                    when (ch) {
+                        'O', 'o', 'D', 'Q' -> '0'
+                        'I', 'l', '|' -> '1'
+                        'S' -> '5'
+                        'B' -> '8'
+                        '.', '·', ';', '\'', '：' -> ':'
+                        else -> ch
+                    }
+                )
+            }
+        }
+        duration(normalized)?.let { return it }
+        val m = compactMmSs.matchEntire(normalized) ?: return null
+        val min = m.groupValues[1].toLongOrNull() ?: return null
+        val sec = m.groupValues[2].toLongOrNull() ?: return null
+        if (min !in 0..59 || sec !in 0..59) return null
+        return ((min * 60 + sec) * 1000L).takeIf { it >= 1000L }
+    }
 
     fun duration(text: String): Long? {
         val clean = text.filterNot(Char::isWhitespace).replace('：', ':')
@@ -19,7 +56,7 @@ internal object OwnCountdown {
             val hours = match.groupValues[1].toLongOrNull() ?: 0L
             val minutes = match.groupValues[2].toLongOrNull() ?: 0L
             val seconds = match.groupValues[3].toLongOrNull() ?: 0L
-            if (seconds < 60 && (match.groupValues[1].isEmpty() || minutes < 60)) {
+            if (seconds < 60 && minutes < 60) {
                 val ms = (hours * 3600 + minutes * 60 + seconds) * 1000L
                 if (ms in 1000..86_400_000L) return ms
             }

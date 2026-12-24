@@ -28,6 +28,19 @@ class OwnCountdownTest {
         }
     }
 
+    @Test fun fuzzyDurationAfterHintHandlesSplitLines() {
+        assertTrue(OwnCountdown.isHintLabel("还剩"))
+        assertTrue(OwnCountdown.isHintLabel("可收取"))
+        assertFalse(OwnCountdown.isHintLabel("还剩25天"))
+        assertEquals((6 * 60 + 2) * 1000L, OwnCountdown.durationAfterHint("O602"))
+        assertEquals((6 * 60 + 2) * 1000L, OwnCountdown.durationAfterHint("06.02"))
+        assertEquals((1 * 60 + 15) * 1000L, OwnCountdown.durationAfterHint("I1:15".replace("I1", "01")))
+        assertEquals(7 * 1000L, OwnCountdown.durationAfterHint("00.07"))
+        for (bad in listOf("90.07", "86次", "267g", "25天", "0000", "123")) {
+            assertNull("should reject $bad", OwnCountdown.durationAfterHint(bad))
+        }
+    }
+
     @Test fun wakeAtLeadsOwnMaturityAndHandlesEdgeCases() {
         val now = 1_000_000L
         val farOwn = CountdownEntry("自己", now + 60_000L, "可收取01:00", now, true)

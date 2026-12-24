@@ -110,6 +110,46 @@ class GameLabelsTest {
             )
         )
         assertEquals(GameLabels.PatrolDialogDecision.ClickAction(1, "关闭"), fallback)
+
+        // 9) 获得新道具（有暂存位）-> 优先点「暂存道具」，不点关闭触发二次确认
+        val stashProp = GameLabels.decidePatrolDialog(
+            listOf("获得一个新道具", "遥控步数"),
+            listOf(
+                GameLabels.PatrolButton("暂存道具", 0),
+                GameLabels.PatrolButton("立即使用", 1),
+                GameLabels.PatrolButton("关闭", 2)
+            )
+        )
+        assertEquals(GameLabels.PatrolDialogDecision.ClickAction(0, "暂存道具"), stashProp)
+
+        // 10) 获得新道具（无暂存位 / 通知巡护伙伴）-> 点「放弃道具」
+        val dropProp = GameLabels.decidePatrolDialog(
+            listOf("获得一个新道具", "通知巡护伙伴"),
+            listOf(
+                GameLabels.PatrolButton("通知巡护伙伴", 0),
+                GameLabels.PatrolButton("放弃道具", 1),
+                GameLabels.PatrolButton("立即使用", 2)
+            )
+        )
+        assertEquals(GameLabels.PatrolDialogDecision.ClickAction(1, "放弃道具"), dropProp)
+
+        // 11) 确定放弃使用该道具吗 -> 点「放弃道具」确认
+        val confirmDrop = GameLabels.decidePatrolDialog(
+            listOf("确定放弃使用该道具吗？", "放弃后该道具将失效不可再用"),
+            listOf(
+                GameLabels.PatrolButton("放弃道具", 0),
+                GameLabels.PatrolButton("我再想想", 1),
+                GameLabels.PatrolButton("关闭", 2)
+            )
+        )
+        assertEquals(GameLabels.PatrolDialogDecision.ClickAction(0, "放弃道具"), confirmDrop)
+
+        // 12) 匹配到巡护伙伴 / 巡护陷阱已生效 -> 点「跳过」
+        val trapSkip = GameLabels.decidePatrolDialog(
+            listOf("匹配到巡护伙伴", "巡护陷阱已生效，正在收取TA的能量"),
+            listOf(GameLabels.PatrolButton("跳过", 0))
+        )
+        assertEquals(GameLabels.PatrolDialogDecision.ClickAction(0, "跳过"), trapSkip)
     }
 
     @Test fun stalledPatrolStopsEvenWithMissingFrames() {

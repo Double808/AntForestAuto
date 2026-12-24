@@ -82,12 +82,35 @@ object CollectEngine {
                 Human.sleep(1000, 1400)
                 return@repeat
             }
-            val own = items.mapNotNull { item ->
+            val validItems = items.filter { item ->
                 val rx = item.bounds.exactCenterX() / w
                 val ry = item.bounds.exactCenterY() / h
-                if ((rx > 0.80f && ry < 0.28f) || (rx < 0.45f && ry < 0.19f)) return@mapNotNull null
-                val duration = OwnCountdown.duration(item.text) ?: return@mapNotNull null
-                CountdownEntry("自己", capturedAt + duration, item.text, capturedAt, own = true)
+                !((rx > 0.80f && ry < 0.28f) || (rx < 0.45f && ry < 0.19f) || (rx < 0.30f && ry < 0.235f))
+            }
+            val own = mutableListOf<CountdownEntry>()
+            val consumed = mutableSetOf<OcrItem>()
+            for (item in validItems) {
+                val duration = OwnCountdown.duration(item.text)
+                if (duration != null) {
+                    own += CountdownEntry("自己", capturedAt + duration, item.text, capturedAt, own = true)
+                    consumed += item
+                }
+            }
+            // 兼容两行倒计时（上行「还剩/可收取」，下行「O602 / 06.02」等 OCR 缺冒号或字母误识）
+            for (hint in validItems) {
+                if (hint in consumed || !OwnCountdown.isHintLabel(hint.text)) continue
+                val below = validItems
+                    .filter { other ->
+                        other !== hint &&
+                            other !in consumed &&
+                            abs(other.bounds.exactCenterX() - hint.bounds.exactCenterX()) < w * 0.085f &&
+                            (other.bounds.top - hint.bounds.bottom) in -15..(h * 45 / 1000)
+                    }
+                    .minByOrNull { abs(it.bounds.top - hint.bounds.bottom) } ?: continue
+                val duration = OwnCountdown.durationAfterHint(below.text) ?: continue
+                own += CountdownEntry("自己", capturedAt + duration, "${hint.text}${below.text}", capturedAt, own = true)
+                consumed += hint
+                consumed += below
             }
             if (own.isNotEmpty()) {
                 CountdownStore.upsertAll(ctx, own)

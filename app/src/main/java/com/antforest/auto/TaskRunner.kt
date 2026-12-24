@@ -229,7 +229,38 @@ object TaskRunner {
                 }
             }
             if (collectOwn || scanCountdowns) CollectEngine.scanOwnCountdowns(ctx, svc)
-            if (collectOwn) CountdownStore.scheduleNextSnipe(ctx)
+            if (collectOwn) {
+                // 若下一颗自己能量将在 35 秒内成熟，绝不息屏重唤（避免唤醒+冷启错失成熟瞬间），直接原地等待收取
+                var inPlaceRounds = 0
+                while (inPlaceRounds < 5) {
+                    val imminentOwn = CountdownStore.entries.value
+                        .filter { it.own }
+                        .minByOrNull { it.matureAtMillis }
+                        ?.takeIf { it.matureAtMillis - System.currentTimeMillis() in -1_000L..35_000L }
+                        ?: break
+                    inPlaceRounds++
+                    val waitMs = imminentOwn.matureAtMillis - System.currentTimeMillis()
+                    AppLog.i("自己能量即将成熟，原地等待 (${waitMs.coerceAtLeast(0)}ms) @ ${imminentOwn.formatTime()}")
+                    if (waitMs > 0) delay(waitMs)
+                    val deadline = maxOf(imminentOwn.matureAtMillis + 4_500L, System.currentTimeMillis() + 2_500L)
+                    var roundClicks = 0
+                    while (true) {
+                        roundClicks += CollectEngine.collectCurrentForest(svc, isFriend = false, doubleClick = false)
+                        if (roundClicks > 0 || System.currentTimeMillis() >= deadline) break
+                        delay(650)
+                    }
+                    ownClicks += roundClicks
+                    val consumeAt = if (roundClicks > 0) {
+                        maxOf(System.currentTimeMillis(), imminentOwn.matureAtMillis)
+                    } else {
+                        System.currentTimeMillis()
+                    }
+                    CountdownStore.consumeDue(ctx, consumeAt, ownOnly = !scanCountdowns)
+                    AppLog.i("原地蹲点自己森林完成: 点击 $roundClicks 次")
+                    CollectEngine.scanOwnCountdowns(ctx, svc)
+                }
+                CountdownStore.scheduleNextSnipe(ctx)
+            }
 
             val nextOwnSoonMs = if (!runM3) {
                 CountdownStore.entries.value
