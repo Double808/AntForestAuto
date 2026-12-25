@@ -10,8 +10,20 @@ class SchedulerTest {
     fun hourlyStealRespectsActiveWindowAndJitter() {
         val earlyMorning = LocalDateTime.of(2026, 12, 20, 6, 30)
         assertEquals(
-            LocalDateTime.of(2026, 12, 20, 8, 1, 30),
+            LocalDateTime.of(2026, 12, 20, 7, 1, 30),
             Scheduler.nextHourlyStealTime(earlyMorning, 90)
+        )
+
+        val afterSeven = LocalDateTime.of(2026, 12, 20, 7, 2)
+        assertEquals(
+            LocalDateTime.of(2026, 12, 20, 7, 30, 30),
+            Scheduler.nextHourlyStealTime(afterSeven, 30)
+        )
+
+        val afterSevenThirty = LocalDateTime.of(2026, 12, 20, 7, 31)
+        assertEquals(
+            LocalDateTime.of(2026, 12, 20, 8, 0, 0),
+            Scheduler.nextHourlyStealTime(afterSevenThirty, 0)
         )
 
         val beforeEight = LocalDateTime.of(2026, 12, 20, 7, 59)
@@ -28,7 +40,7 @@ class SchedulerTest {
 
         val lateNight = LocalDateTime.of(2026, 12, 20, 23, 10)
         assertEquals(
-            LocalDateTime.of(2026, 12, 21, 8, 0, 45),
+            LocalDateTime.of(2026, 12, 21, 7, 0, 45),
             Scheduler.nextHourlyStealTime(lateNight, 45)
         )
     }

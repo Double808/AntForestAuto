@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.text.SimpleDateFormat
+import java.time.LocalTime
 import java.util.Date
 import java.util.Locale
 
@@ -16,12 +17,14 @@ import java.util.Locale
 object TaskRunner {
     private val mutex = Mutex()
     private val stamp get() = SimpleDateFormat("MMdd_HHmmss", Locale.CHINA).format(Date())
+    private var morningRetryCount = 0
 
     fun launch(ctx: Context, task: String, source: String) =
         App.scope.launch { run(ctx.applicationContext, task, source) }
 
     suspend fun run(ctx: Context, task: String, source: String) {
         val scheduledSnipe = task == "countdown_snipe" && source == "alarm"
+        val scheduledMorning = task == "morning_collect" && source == "alarm"
         if (scheduledSnipe) {
             mutex.lock()
             val cutoff = System.currentTimeMillis() + 25_000
@@ -30,17 +33,23 @@ object TaskRunner {
                 CountdownStore.scheduleNextSnipe(ctx)
                 return
             }
+        } else if (scheduledMorning) {
+            mutex.lock()
         } else if (!mutex.tryLock()) {
             AppLog.w("任务 [$task] 被忽略：已有任务在执行")
+            if (task == "hourly_steal") Scheduler.scheduleNextHourlySteal(ctx)
             return
         }
         val t0 = System.currentTimeMillis()
         KeepAliveService.start(ctx)
         AppLog.i("===== 任务开始 [$task] 来源=$source =====")
+        var morningEntered = true
         try {
             withTimeout(6 * 60_000L) {
                 when (task) {
-                    "morning_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = true, lockAfter = source == "alarm")
+                    "morning_collect" -> {
+                        morningEntered = runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = true, lockAfter = source == "alarm")
+                    }
                     "force_relogin_collect" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = false, forceRelogin = true)
                     "countdown_snipe" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = source == "alarm")
                     "hourly_steal" -> runForestRoutine(ctx, steal = true, scanCountdowns = true, runM3 = false, lockAfter = source == "alarm")
@@ -63,7 +72,21 @@ object TaskRunner {
             AppLog.e("任务 [$task] 异常", t)
         } finally {
             FastCapture.release()
-            if (task == "morning_collect") Scheduler.scheduleNextMorning(ctx)
+            if (task == "morning_collect") {
+                val nowTime = LocalTime.now()
+                if (!morningEntered && source == "alarm" &&
+                    !AuthGuard.isInVerifyCooldown(ctx) &&
+                    nowTime.isBefore(LocalTime.of(7, 55)) &&
+                    morningRetryCount < 3
+                ) {
+                    morningRetryCount++
+                    AppLog.w("morning_collect 未能进入蚂蚁森林，2 分钟后自动重试 (第 $morningRetryCount/3 次)")
+                    Scheduler.scheduleOnce(ctx, System.currentTimeMillis() + 120_000L, "morning_collect")
+                } else {
+                    morningRetryCount = 0
+                    Scheduler.scheduleNextMorning(ctx)
+                }
+            }
             if (task == "hourly_steal") Scheduler.scheduleNextHourlySteal(ctx)
             AppLog.i("===== 任务结束 [$task] 耗时 ${System.currentTimeMillis() - t0}ms =====")
             mutex.unlock()
@@ -155,7 +178,7 @@ object TaskRunner {
         return true to texts
     }
 
-    /** M2+M3 完整收割流程：收自己 → 偷好友（双击卡） → 扫好友倒计时 → 可选执行 M3 日常活动。 */
+    /** M2+M3 完整收割流程：收自己 → 偷好友（双击卡） → 扫好友倒计时 → 可选执行 M3 日常活动。返回是否成功进入蚂蚁森林。 */
     private suspend fun runForestRoutine(
         ctx: Context,
         steal: Boolean,
@@ -164,18 +187,18 @@ object TaskRunner {
         lockAfter: Boolean,
         collectOwn: Boolean = true,
         forceRelogin: Boolean = false
-    ) {
+    ): Boolean {
         val svc = AutoService.instance ?: run {
-            AppLog.e("无障碍服务未连接，终止"); return
+            AppLog.e("无障碍服务未连接，终止"); return false
         }
         val wl = DeviceCtl.acquireScreen(ctx, 5 * 60_000L)
         try {
             delay(500)
-            if (!DeviceCtl.ensureUnlocked(ctx, svc)) return
+            if (!DeviceCtl.ensureUnlocked(ctx, svc)) return false
             DeviceCtl.waitNetwork(ctx, 15_000)
 
             val (entered, ownTexts) = openOwnForest(ctx, svc, forceRelogin = forceRelogin)
-            if (!entered) return
+            if (!entered) return false
 
             val doubleClick = CollectEngine.detectDoubleClickActive(ctx, ownTexts)
             AppLog.i("双击卡状态: active=$doubleClick (模式=${Config.doubleClickMode(ctx)})")
@@ -287,7 +310,7 @@ object TaskRunner {
                 // 重新直达自己森林主页，保证从顶部开始往下滑进入排行榜
                 if (steal && friendVisits > 0) {
                     val (reEntered, _) = openOwnForest(ctx, svc)
-                    if (!reEntered) return
+                    if (!reEntered) return true
                 }
                 cdFound = CollectEngine.scanFriendCountdowns(ctx, svc)
             }
@@ -300,6 +323,7 @@ object TaskRunner {
             Human.sleep(600, 900)
             svc.home()
             delay(600)
+            return true
         } finally {
             if (wl.isHeld) wl.release()
             if (lockAfter) {

@@ -156,7 +156,7 @@ class MainActivity : ComponentActivity() {
                     }) { Text("生效") }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                    Text("08:00~23:00 每小时收好友 (+0~3分抖动)", fontSize = 13.sp)
+                    Text("07:00、07:30 及 08:00~23:00 定时收取 (+0~3分抖动)", fontSize = 13.sp)
                     Switch(checked = hourlyOn, onCheckedChange = {
                         hourlyOn = it
                         Config.setHourlyEnabled(this@MainActivity, it)

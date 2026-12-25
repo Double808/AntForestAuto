@@ -76,9 +76,11 @@ object AuthGuard {
     suspend fun attemptRelogin(ctx: Context, svc: AutoService): Boolean {
         AppLog.i("AuthGuard: 开始执行自动重登...")
         var tappedTrustLogin = false
+        var notAlipayAfterTrust = 0
         repeat(8) { step ->
+            val pkg = svc.activePackage()
             val texts = svc.collectTexts(AlipayPage.PKG)
-            val state = AlipayPage.classify(svc.activePackage(), texts)
+            val state = AlipayPage.classify(pkg, texts)
             if (state == PageState.VERIFY) {
                 markVerifyCooldown(ctx)
                 return false
@@ -97,13 +99,25 @@ object AuthGuard {
                 AppLog.i("AuthGuard: 命中信任设备一键登录，点击「${trustBtn.first.text}」@ ${trustBtn.second.toShortString()}")
                 Human.tapRect(svc, trustBtn.second)
                 tappedTrustLogin = true
+                notAlipayAfterTrust = 0
                 Human.sleep(3200, 4500)
                 return@repeat
             }
 
-            // 已点过一键登录且正在过启动/过渡页（texts 为空或很少），继续等待而不是误判失败
+            // 已点过一键登录且正在过启动/过渡页；若登录完后支付宝退回桌面 (NOT_ALIPAY)，重新拉起蚂蚁森林确认登录态
             if (tappedTrustLogin && (state == PageState.ALIPAY_OTHER || state == PageState.NOT_ALIPAY)) {
-                AppLog.i("AuthGuard: 一键登录后等待页面过渡 (step=${step + 1}, state=$state, texts=${texts.size})")
+                if (state == PageState.NOT_ALIPAY) {
+                    notAlipayAfterTrust++
+                    if (notAlipayAfterTrust == 2 || notAlipayAfterTrust == 5) {
+                        AppLog.i("AuthGuard: 一键登录后离开支付宝 (pkg=$pkg)，重新拉起蚂蚁森林确认登录态")
+                        ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+                        Human.sleep(2500, 3200)
+                        return@repeat
+                    }
+                } else {
+                    notAlipayAfterTrust = 0
+                }
+                AppLog.i("AuthGuard: 一键登录后等待页面过渡 (step=${step + 1}, pkg=$pkg, state=$state, texts=${texts.size})")
                 Human.sleep(1800, 2400)
                 return@repeat
             }
