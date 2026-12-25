@@ -5,9 +5,10 @@ package com.antforest.auto.game
  */
 object PatrolDecisionEngine {
     private val moreStepsHints = listOf(
-        "可得1次巡护机会", "更多巡护步数", "兑巡护机会", "今日巡护次数已用完", "已无巡护机会"
+        "可得1次巡护机会", "更多巡护步数", "兑巡护机会", "今日巡护次数已用完", "已无巡护机会", "获取巡护机会", "获得巡护机会"
     )
     private val freeClaimLabels = setOf("领取", "立即领取", "去领取", "兑换", "立即兑换")
+    private val moreStepsJumpLabels = listOf("去完成", "去看看", "逛一逛", "去逛逛", "去浏览", "继续看", "去观看")
     private val patrolSafeActions = listOf(
         "暂不设置",
         "暂存道具", "放弃道具",
@@ -26,20 +27,39 @@ object PatrolDecisionEngine {
         /** 点击弹窗内的安全操作按钮（关闭/跳过/暂不设置/追寻踪迹/暂存道具/领免费步数等）。 */
         data class ClickAction(val buttonIndex: Int, val reason: String) : PatrolDialogDecision()
 
+        /** 在「更多巡护步数」弹窗中点击跳转型任务（停留等待后返回领取巡护机会）。 */
+        data class JumpForMoreSteps(
+            val buttonIndex: Int,
+            val label: String,
+            val closeButtonIndex: Int?
+        ) : PatrolDialogDecision()
+
         /** 确认步数已用完（如「继续巡护 ×0」或「更多巡护步数」无免费可领项），可选先点关闭按钮。 */
         data class Exhausted(val closeButtonIndex: Int?) : PatrolDialogDecision()
     }
 
     /** 根据保护地 AlertDialog 内的文案与可点击按钮，决定下一步操作。 */
-    fun decideDialog(texts: List<String>, buttons: List<PatrolButton>): PatrolDialogDecision? {
+    fun decideDialog(
+        texts: List<String>,
+        buttons: List<PatrolButton>,
+        allowMoreStepsJump: Boolean = false
+    ): PatrolDialogDecision? {
         val normButtons = buttons.map { it.copy(label = it.label.trim()) }.filter { it.label.isNotEmpty() }
         val closeBtn = normButtons.lastOrNull { it.label == "关闭" }
 
-        // 1) 「更多巡护步数」或无机会提示面板：优先领取免费的步数兑换，否则确认步数已用完
+        // 1) 「更多巡护步数」或无机会提示面板：优先领取免费步数；若允许跳转则尝试跳转任务领步数
         if (texts.any { t -> moreStepsHints.any { t.contains(it) } }) {
             val claim = normButtons.firstOrNull { it.label in freeClaimLabels }
             if (claim != null) {
                 return PatrolDialogDecision.ClickAction(claim.index, "领取步数:${claim.label}")
+            }
+            if (allowMoreStepsJump) {
+                for (kw in moreStepsJumpLabels) {
+                    val jumpBtn = normButtons.firstOrNull { it.label == kw }
+                    if (jumpBtn != null) {
+                        return PatrolDialogDecision.JumpForMoreSteps(jumpBtn.index, jumpBtn.label, closeBtn?.index)
+                    }
+                }
             }
             return PatrolDialogDecision.Exhausted(closeBtn?.index)
         }

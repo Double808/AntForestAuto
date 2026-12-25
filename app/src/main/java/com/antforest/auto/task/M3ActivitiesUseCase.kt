@@ -42,12 +42,12 @@ object M3ActivitiesUseCase {
             rewardsEnabled = Config.dailyRewardsEnabled(ctx)
         )
 
-    suspend fun runStandalone(ctx: Context, target: TaskType) {
+    suspend fun runStandalone(ctx: Context, target: TaskType, lockAfter: Boolean = true) {
         val svc = AutoService.instance ?: run {
             AppLog.e("无障碍服务未连接，终止")
             return
         }
-        val wl = DeviceCtl.acquireScreen(ctx, 5 * 60_000L)
+        val wl = DeviceCtl.acquireScreen(ctx, 11 * 60_000L)
         try {
             delay(500)
             if (!DeviceCtl.ensureUnlocked(ctx, svc)) return
@@ -55,12 +55,23 @@ object M3ActivitiesUseCase {
             executeInSession(ctx, svc, target)
             Human.sleep(600, 900)
             svc.home()
+            delay(600)
         } finally {
             if (wl.isHeld) wl.release()
+            if (lockAfter) {
+                delay(300)
+                val ok = AutoService.instance?.lockScreen() ?: false
+                AppLog.i("息屏: performGlobalAction(LOCK_SCREEN)=$ok")
+            }
         }
     }
 
-    suspend fun executeInSession(ctx: Context, svc: AutoService, target: TaskType) {
+    suspend fun executeInSession(
+        ctx: Context,
+        svc: AutoService,
+        target: TaskType,
+        requireFastCapture: Boolean = false
+    ) {
         val all = target == TaskType.M3_ALL
         val rain = (target == TaskType.ENERGY_RAIN || (all && Config.energyRainEnabled(ctx))) &&
             DailyStateStore.read(ctx).energyRainRounds < 2
@@ -68,28 +79,32 @@ object M3ActivitiesUseCase {
             !DailyStateStore.read(ctx).whackMoleDone
 
         // 录屏授权页可能把本应用带回前台，进入森林前只请求一次。
-        if (rain || mole) FastCapture.ensureReady(ctx, 3500L)
+        val fastCaptureReady = if (rain || mole) FastCapture.ensureReady(ctx, 3500L) else true
+        val allowFastGames = fastCaptureReady || !requireFastCapture
+        if ((rain || mole) && !allowFastGames) {
+            AppLog.w("M3 活动: 无人值守高速截屏未就绪，跳过能量雨/打地鼠以保留今日次数")
+        }
 
         val dumpOnFail: suspend (String) -> Unit = { tag -> DiagnosticDumper.dumpCurrent(ctx, tag) }
 
-        if (rain && ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
+        if (rain && allowFastGames && ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
             EnergyRainPlugin.run(ctx, svc)
         }
-        if (mole && ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
+        if (mole && allowFastGames && ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
             WhackMolePlugin.run(ctx, svc)
         }
-        if ((target == TaskType.PATROL || (all && Config.patrolEnabled(ctx))) &&
-            !DailyStateStore.read(ctx).patrolDone
-        ) {
+        val runPatrol = target == TaskType.PATROL ||
+            (all && Config.patrolEnabled(ctx) && !DailyStateStore.read(ctx).patrolDone)
+        if (runPatrol) {
             if (ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
-                PatrolPlugin.run(ctx, svc)
+                PatrolPlugin.run(ctx, svc, force = target == TaskType.PATROL)
             }
         }
-        if ((target == TaskType.DAILY_REWARDS || (all && Config.dailyRewardsEnabled(ctx))) &&
-            !DailyStateStore.read(ctx).rewardsDone
-        ) {
+        val runRewards = target == TaskType.DAILY_REWARDS ||
+            (all && Config.dailyRewardsEnabled(ctx) && !DailyStateStore.read(ctx).rewardsDone)
+        if (runRewards) {
             if (ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
-                DailyRewardsPlugin.run(ctx, svc)
+                DailyRewardsPlugin.run(ctx, svc, force = target == TaskType.DAILY_REWARDS)
             }
         }
     }

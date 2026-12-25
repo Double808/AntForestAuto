@@ -21,7 +21,8 @@ data class ForestRoutineSpec(
     val scanCountdowns: Boolean,
     val runM3: Boolean,
     val lockAfter: Boolean,
-    val forceRelogin: Boolean = false
+    val forceRelogin: Boolean = false,
+    val requireFastCapture: Boolean = false
 )
 
 /**
@@ -35,7 +36,7 @@ object ForestRoutineUseCase {
             AppLog.e("无障碍服务未连接，终止")
             return false
         }
-        val wl = DeviceCtl.acquireScreen(ctx, 5 * 60_000L)
+        val wl = DeviceCtl.acquireScreen(ctx, if (spec.runM3) 11 * 60_000L else 5 * 60_000L)
         val dumpOnFail: suspend (String) -> Unit = { tag -> DiagnosticDumper.dumpCurrent(ctx, tag) }
         try {
             delay(500)
@@ -87,7 +88,7 @@ object ForestRoutineUseCase {
                 } else {
                     System.currentTimeMillis()
                 }
-                CountdownStore.consumeDue(ctx, consumeAt, ownOnly = !spec.scanCountdowns)
+                CountdownStore.consumeDue(ctx, consumeAt, ownOnly = true)
                 AppLog.i("自己森林收取完成: 点击 $ownClicks 次")
 
                 if (ownClicks > 0) {
@@ -132,7 +133,7 @@ object ForestRoutineUseCase {
                     } else {
                         System.currentTimeMillis()
                     }
-                    CountdownStore.consumeDue(ctx, consumeAt, ownOnly = !spec.scanCountdowns)
+                    CountdownStore.consumeDue(ctx, consumeAt, ownOnly = true)
                     AppLog.i("原地蹲点自己森林完成: 点击 $roundClicks 次")
                     OwnForestCollector.scanOwnCountdowns(ctx, svc)
                 }
@@ -156,6 +157,9 @@ object ForestRoutineUseCase {
                 friendVisits = res.visits
                 friendClicks = res.clicks
                 aborted = res.verifyAborted
+                if (!aborted) {
+                    CountdownStore.consumeDue(ctx, System.currentTimeMillis(), ownOnly = false)
+                }
                 AppLog.i("好友偷取汇总: 访问 $friendVisits 位好友，共点击 $friendClicks 次，验证中断=$aborted")
             }
 
@@ -169,7 +173,12 @@ object ForestRoutineUseCase {
             }
 
             if (spec.runM3 && !aborted) {
-                M3ActivitiesUseCase.executeInSession(ctx, svc, TaskType.M3_ALL)
+                M3ActivitiesUseCase.executeInSession(
+                    ctx = ctx,
+                    svc = svc,
+                    target = TaskType.M3_ALL,
+                    requireFastCapture = spec.requireFastCapture
+                )
             }
 
             AppLog.i("本次战报: 自己点击=$ownClicks 好友数=$friendVisits 好友点击=$friendClicks 倒计时=$cdFound 双击卡=$doubleClick")

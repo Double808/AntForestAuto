@@ -12,7 +12,8 @@ data class DailySummary(
     val energyRainRounds: Int = 0,
     val whackMoleDone: Boolean = false,
     val patrolDone: Boolean = false,
-    val rewardsDone: Boolean = false
+    val rewardsDone: Boolean = false,
+    val failedRewardTasks: Set<String> = emptySet()
 )
 
 /** 每日活动完成状态持久化（按 yyyyMMdd 自动跨天重置，保证幂等不重复跑）。 */
@@ -38,7 +39,8 @@ object DailyStateStore {
             energyRainRounds = sp.getInt("rain_rounds", 0),
             whackMoleDone = sp.getBoolean("mole_done", false),
             patrolDone = sp.getBoolean("patrol_done", false),
-            rewardsDone = sp.getBoolean("rewards_done", false)
+            rewardsDone = sp.getBoolean("rewards_done", false),
+            failedRewardTasks = sp.getStringSet("failed_reward_tasks", emptySet()).orEmpty().toSet()
         )
     }
 
@@ -49,6 +51,13 @@ object DailyStateStore {
     fun markWhackMole(ctx: Context) = update(ctx) { it.putBoolean("mole_done", true) }
     fun markPatrol(ctx: Context) = update(ctx) { it.putBoolean("patrol_done", true) }
     fun markRewards(ctx: Context) = update(ctx) { it.putBoolean("rewards_done", true) }
+
+    fun markRewardTaskFailed(ctx: Context, taskKey: String) {
+        val clean = taskKey.trim()
+        if (clean.isEmpty()) return
+        val next = read(ctx).failedRewardTasks + clean
+        update(ctx) { it.putStringSet("failed_reward_tasks", next) }
+    }
 
     fun resetToday(ctx: Context) {
         val d = today()

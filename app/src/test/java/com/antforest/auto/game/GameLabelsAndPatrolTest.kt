@@ -82,6 +82,13 @@ class GameLabelsAndPatrolTest {
         )
         assertEquals(PatrolDialogDecision.Exhausted(0), moreNoClaim)
 
+        val moreJump = PatrolDecisionEngine.decideDialog(
+            listOf("去看科普视频", "可得1次巡护机会", "走2000步，兑巡护机会"),
+            listOf(PatrolButton("关闭", 0), PatrolButton("继续看", 1)),
+            allowMoreStepsJump = true
+        )
+        assertEquals(PatrolDialogDecision.JumpForMoreSteps(1, "继续看", 0), moreJump)
+
         val moreClaim = PatrolDecisionEngine.decideDialog(
             listOf("走2000步，兑巡护机会", "可得1次巡护机会"),
             listOf(PatrolButton("关闭", 0), PatrolButton("继续看", 1), PatrolButton("领取", 2))
@@ -133,10 +140,63 @@ class GameLabelsAndPatrolTest {
     @Test
     fun dailyRewardsClaimButtonFiltering() {
         assertTrue(DailyRewardsPlugin.isClaimableButtonLabel("立即领取"))
+        assertTrue(DailyRewardsPlugin.isClaimableButtonLabel("+40g立即领取"))
         assertTrue(DailyRewardsPlugin.isClaimableButtonLabel("签到"))
         assertTrue(DailyRewardsPlugin.isClaimableButtonLabel("开心收下"))
+        assertTrue(DailyRewardsPolicy.isLotteryEntryLabel("去抽奖"))
+        assertTrue(DailyRewardsPolicy.isLotteryDrawButtonLabel("立即抽奖"))
+        assertTrue(DailyRewardsPolicy.isLotteryDrawButtonLabel("抽一抽"))
+        assertFalse(DailyRewardsPolicy.isLotteryDrawButtonLabel("再抽15次必得"))
+        assertTrue(DailyRewardsPolicy.isLotteryOverlayOpen(listOf("再抽39次必得", "再抽15次必得")))
+        assertFalse(DailyRewardsPlugin.isClaimableButtonLabel("去领取"))
+        assertTrue(DailyRewardsPolicy.isJumpClaimButtonLabel("去领取"))
         assertFalse(DailyRewardsPlugin.isClaimableButtonLabel("已领取"))
         assertFalse(DailyRewardsPlugin.isClaimableButtonLabel("已签到"))
+        assertFalse(DailyRewardsPlugin.isClaimableButtonLabel("领取成功"))
+        assertFalse(DailyRewardsPlugin.isClaimableButtonLabel("返回签到、"))
         assertFalse(DailyRewardsPlugin.isClaimableButtonLabel("完成任务后可领取奖励"))
+    }
+
+    @Test
+    fun dailyRewardsViewportAndSafeBrowseFiltering() {
+        // 过滤屏幕外 height=0 的幽灵按钮 [759,2356][998,2356]
+        assertFalse(DailyRewardsPolicy.isVisibleInViewport(759, 2356, 998, 2356, 1080, 2400))
+        // 正常可见按钮
+        assertTrue(DailyRewardsPolicy.isVisibleInViewport(759, 1391, 998, 1463, 1080, 2400))
+
+        // 放行 去看看 / 逛一逛 / 去参与（含支付宝内、淘宝/闲鱼、玩一玩），仅拦截 去下单 与硬黑名单
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("逛一逛森林精选会场15秒", "逛一逛"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("去看看公益科普视频", "去看看"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("去神奇鱼塘得能量", "去看看"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("逛支付宝会员中心", "逛一逛"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("去支付宝红包抢现金", "去看看"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("逛一逛支付宝金豆夺宝", "去看看"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("快乐星期五来啦", "去看看"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("去森林寻宝抽大奖", "去参与"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("去淘宝签到领红包", "逛一逛"))
+        assertTrue(DailyRewardsPolicy.isAllowedExternalAppTask("去淘宝签到领红包"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("去闲鱼逛一逛得能量", "逛一逛"))
+        assertTrue(DailyRewardsPolicy.isAllowedExternalAppTask("去咸鱼看看"))
+        assertTrue(DailyRewardsPolicy.isSafeBrowseTask("玩一玩镇邪人", "去看看"))
+        assertTrue(DailyRewardsPolicy.isMiniGameTask("玩一玩镇邪人"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("1分起团茶咖美食", "去下单"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("去快手看蚂蚁森林", "去看看"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("去高德逛蚂蚁森林", "去看看"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("去百度看蚂蚁森林", "去看看"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("完成1笔话费充值订单", "去完成"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("去淘宝下单立减", "去看看"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("玩一玩小游戏通过1关", "去看看"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("进入新版保护地巡护", "去看看"))
+        assertFalse(DailyRewardsPolicy.isSafeBrowseTask("生活缴费 每笔262g", "去践行"))
+
+        // 停留秒数解析（带 2 秒缓冲；淘宝/闲鱼默认 18s，玩一玩默认 20s）
+        assertEquals(17, DailyRewardsPolicy.parseDwellSeconds("浏览15秒得30g能量"))
+        assertEquals(12, DailyRewardsPolicy.parseDwellSeconds("逛一逛10s"))
+        assertEquals(16, DailyRewardsPolicy.parseDwellSeconds("逛一逛森林精选"))
+        assertEquals(18, DailyRewardsPolicy.parseDwellSeconds("去淘宝签到领红包"))
+        assertEquals(20, DailyRewardsPolicy.parseDwellSeconds("玩一玩镇邪人"))
+
+        // 任务进度解析
+        assertEquals(3 to 15, DailyRewardsPolicy.parseTaskProgress(listOf("我的活力值", "任务进度:", "3", "/", "15")))
     }
 }

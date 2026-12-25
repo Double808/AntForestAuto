@@ -6,6 +6,9 @@ import com.antforest.auto.core.AppLog
 import com.antforest.auto.domain.countdown.OwnCountdown
 import com.antforest.auto.schedule.Scheduler
 import com.antforest.auto.task.TaskType
+import com.antforest.auto.data.TimeWindow
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -13,6 +16,8 @@ import org.json.JSONObject
 /** 倒计时队列过滤与最近唤醒点计算纯策略。 */
 internal object CountdownQueuePolicy {
     private const val FRIEND_SNIPE_HORIZON_MS = 12 * 3600_000L
+    internal const val SNIPE_QUIET_START = "23:30"
+    internal const val SNIPE_QUIET_END = "06:50"
 
     fun filterAfterConsume(
         entries: List<CountdownEntry>,
@@ -21,10 +26,22 @@ internal object CountdownQueuePolicy {
     ): List<CountdownEntry> =
         entries.filter { (ownOnly && !it.own) || it.matureAtMillis > capturedAt }
 
-    fun computeNextSnipeWakeAt(entries: List<CountdownEntry>, now: Long): Long? =
+    fun isInSnipeQuietWindow(epochMillis: Long, zone: ZoneId = ZoneId.systemDefault()): Boolean {
+        val localTime = Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalTime()
+        return TimeWindow.inWindow(localTime, SNIPE_QUIET_START, SNIPE_QUIET_END)
+    }
+
+    fun computeNextSnipeWakeAt(
+        entries: List<CountdownEntry>,
+        now: Long,
+        respectQuietHours: Boolean = true,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): Long? =
         entries
             .filter { it.own || it.matureAtMillis - now <= FRIEND_SNIPE_HORIZON_MS }
-            .minOfOrNull { OwnCountdown.wakeAt(it, now) }
+            .map { OwnCountdown.wakeAt(it, now) }
+            .filter { wakeAt -> !respectQuietHours || !isInSnipeQuietWindow(wakeAt, zone) }
+            .minOrNull()
 }
 
 /** 自己和好友的成熟时间共用队列，旧记录默认属于好友。 */

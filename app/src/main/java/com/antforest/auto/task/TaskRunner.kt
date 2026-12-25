@@ -21,6 +21,7 @@ import java.time.LocalTime
  */
 object TaskRunner {
     private const val WATCHDOG_TIMEOUT_MS = 6 * 60_000L
+    private const val WATCHDOG_M3_TIMEOUT_MS = 11 * 60_000L
     private val mutex = Mutex()
     private var morningRetryCount = 0
 
@@ -59,19 +60,27 @@ object TaskRunner {
         AppLog.i("===== 任务开始 [$rawTask] 来源=$source =====")
         var morningEntered = true
 
+        val willRunM3 = when (taskType) {
+            TaskType.MORNING_COLLECT, TaskType.HOURLY_STEAL ->
+                ScheduleCalculator.shouldTriggerDailyActivities(taskType, LocalTime.now()) &&
+                    M3ActivitiesUseCase.hasPendingActivities(ctx)
+            TaskType.M3_ALL, TaskType.DAILY_REWARDS -> true
+            else -> false
+        }
+        val watchdogMs = if (willRunM3) WATCHDOG_M3_TIMEOUT_MS else WATCHDOG_TIMEOUT_MS
+
         try {
-            withTimeout(WATCHDOG_TIMEOUT_MS) {
+            withTimeout(watchdogMs) {
                 when (taskType) {
                     TaskType.MORNING_COLLECT -> {
-                        val runM3 = ScheduleCalculator.shouldTriggerDailyActivities(taskType, LocalTime.now()) &&
-                            M3ActivitiesUseCase.hasPendingActivities(ctx)
                         morningEntered = ForestRoutineUseCase.execute(
                             ctx,
                             ForestRoutineSpec(
                                 steal = true,
                                 scanCountdowns = true,
-                                runM3 = runM3,
-                                lockAfter = source == "alarm"
+                                runM3 = willRunM3,
+                                lockAfter = true,
+                                requireFastCapture = source == "alarm"
                             )
                         )
                     }
@@ -82,7 +91,7 @@ object TaskRunner {
                                 steal = true,
                                 scanCountdowns = true,
                                 runM3 = false,
-                                lockAfter = false,
+                                lockAfter = true,
                                 forceRelogin = true
                             )
                         )
@@ -94,20 +103,19 @@ object TaskRunner {
                                 steal = true,
                                 scanCountdowns = true,
                                 runM3 = false,
-                                lockAfter = source == "alarm"
+                                lockAfter = true
                             )
                         )
                     }
                     TaskType.HOURLY_STEAL -> {
-                        val runM3 = ScheduleCalculator.shouldTriggerDailyActivities(taskType, LocalTime.now()) &&
-                            M3ActivitiesUseCase.hasPendingActivities(ctx)
                         ForestRoutineUseCase.execute(
                             ctx,
                             ForestRoutineSpec(
                                 steal = true,
                                 scanCountdowns = true,
-                                runM3 = runM3,
-                                lockAfter = source == "alarm"
+                                runM3 = willRunM3,
+                                lockAfter = true,
+                                requireFastCapture = source == "alarm"
                             )
                         )
                     }
@@ -118,7 +126,7 @@ object TaskRunner {
                                 steal = false,
                                 scanCountdowns = false,
                                 runM3 = false,
-                                lockAfter = false
+                                lockAfter = true
                             )
                         )
                     }
@@ -130,7 +138,7 @@ object TaskRunner {
                                 steal = false,
                                 scanCountdowns = true,
                                 runM3 = false,
-                                lockAfter = false
+                                lockAfter = true
                             )
                         )
                     }
@@ -138,7 +146,7 @@ object TaskRunner {
                     TaskType.WHACK_MOLE,
                     TaskType.PATROL,
                     TaskType.DAILY_REWARDS,
-                    TaskType.M3_ALL -> M3ActivitiesUseCase.runStandalone(ctx, taskType)
+                    TaskType.M3_ALL -> M3ActivitiesUseCase.runStandalone(ctx, taskType, lockAfter = true)
                     TaskType.M1_PROBE -> DiagnosticDumper.runM1Probe(ctx)
                     TaskType.DUMP -> DiagnosticDumper.dumpCurrent(ctx, "manual")
                     TaskType.WAKE_ONLY -> DiagnosticDumper.runWakeOnly(ctx)

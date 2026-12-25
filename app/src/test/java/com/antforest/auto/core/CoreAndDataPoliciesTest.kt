@@ -74,12 +74,28 @@ class CoreAndDataPoliciesTest {
         )
         assertEquals(listOf(futureFriend), keptAll)
 
-        // 好友超过 12 小时不设闹钟，自己能量超过 12 小时仍设闹钟
+        // 好友超过 12 小时不设闹钟，自己能量超过 12 小时仍设闹钟（关闭静默窗校验以测试纯时间上限）
         val farFriend = CountdownEntry("远期好友", now + 13 * 3600_000L, "13小时", now, own = false)
-        assertNull(CountdownQueuePolicy.computeNextSnipeWakeAt(listOf(farFriend), now))
+        assertNull(CountdownQueuePolicy.computeNextSnipeWakeAt(listOf(farFriend), now, respectQuietHours = false))
 
         val farOwn = CountdownEntry("自己", now + 13 * 3600_000L, "13小时", now, own = true)
-        assertEquals(farOwn.matureAtMillis - 15_000L, CountdownQueuePolicy.computeNextSnipeWakeAt(listOf(farFriend, farOwn), now))
+        assertEquals(
+            farOwn.matureAtMillis - 15_000L,
+            CountdownQueuePolicy.computeNextSnipeWakeAt(listOf(farFriend, farOwn), now, respectQuietHours = false)
+        )
+
+        // 夜间静默窗 23:30~06:50 不唤醒，跳过凌晨条目并命中白天条目
+        val zone = java.time.ZoneId.of("Asia/Shanghai")
+        val baseNow = java.time.ZonedDateTime.of(2026, 12, 25, 22, 0, 0, 0, zone).toInstant().toEpochMilli()
+        val nightMature = java.time.ZonedDateTime.of(2026, 12, 26, 2, 15, 0, 0, zone).toInstant().toEpochMilli()
+        val morningMature = java.time.ZonedDateTime.of(2026, 12, 26, 7, 20, 0, 0, zone).toInstant().toEpochMilli()
+        val nightEntry = CountdownEntry("凌晨好友", nightMature, "4小时", baseNow, own = false)
+        val dayEntry = CountdownEntry("早间好友", morningMature, "9小时", baseNow, own = false)
+        assertNull(CountdownQueuePolicy.computeNextSnipeWakeAt(listOf(nightEntry), baseNow, respectQuietHours = true, zone = zone))
+        assertEquals(
+            com.antforest.auto.domain.countdown.OwnCountdown.wakeAt(dayEntry, baseNow),
+            CountdownQueuePolicy.computeNextSnipeWakeAt(listOf(nightEntry, dayEntry), baseNow, respectQuietHours = true, zone = zone)
+        )
     }
 
     @Test
