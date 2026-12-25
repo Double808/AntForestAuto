@@ -1,0 +1,74 @@
+package com.antforest.auto.task
+
+import android.content.Context
+import com.antforest.auto.AutoService
+import com.antforest.auto.alipay.ForestNavigator
+import com.antforest.auto.core.AppLog
+import com.antforest.auto.core.DeviceCtl
+import com.antforest.auto.core.Human
+import com.antforest.auto.data.Config
+import com.antforest.auto.data.DailyStateStore
+import com.antforest.auto.game.plugins.DailyRewardsPlugin
+import com.antforest.auto.game.plugins.EnergyRainPlugin
+import com.antforest.auto.game.plugins.PatrolPlugin
+import com.antforest.auto.game.plugins.WhackMolePlugin
+import com.antforest.auto.vision.FastCapture
+import kotlinx.coroutines.delay
+
+/**
+ * M3 日常活动编排用例（能量雨 / 打地鼠 / 保护地巡护 / 日常领奖励）。
+ */
+object M3ActivitiesUseCase {
+
+    suspend fun runStandalone(ctx: Context, target: TaskType) {
+        val svc = AutoService.instance ?: run {
+            AppLog.e("无障碍服务未连接，终止")
+            return
+        }
+        val wl = DeviceCtl.acquireScreen(ctx, 5 * 60_000L)
+        try {
+            delay(500)
+            if (!DeviceCtl.ensureUnlocked(ctx, svc)) return
+            DeviceCtl.waitNetwork(ctx, 15_000)
+            executeInSession(ctx, svc, target)
+            Human.sleep(600, 900)
+            svc.home()
+        } finally {
+            if (wl.isHeld) wl.release()
+        }
+    }
+
+    suspend fun executeInSession(ctx: Context, svc: AutoService, target: TaskType) {
+        val all = target == TaskType.M3_ALL
+        val rain = (target == TaskType.ENERGY_RAIN || (all && Config.energyRainEnabled(ctx))) &&
+            DailyStateStore.read(ctx).energyRainRounds < 2
+        val mole = (target == TaskType.WHACK_MOLE || (all && Config.whackMoleEnabled(ctx))) &&
+            !DailyStateStore.read(ctx).whackMoleDone
+
+        // 录屏授权页可能把本应用带回前台，进入森林前只请求一次。
+        if (rain || mole) FastCapture.ensureReady(ctx, 3500L)
+
+        val dumpOnFail: suspend (String) -> Unit = { tag -> DiagnosticDumper.dumpCurrent(ctx, tag) }
+
+        if (rain && ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
+            EnergyRainPlugin.run(ctx, svc)
+        }
+        if (mole && ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
+            WhackMolePlugin.run(ctx, svc)
+        }
+        if ((target == TaskType.PATROL || (all && Config.patrolEnabled(ctx))) &&
+            !DailyStateStore.read(ctx).patrolDone
+        ) {
+            if (ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
+                PatrolPlugin.run(ctx, svc)
+            }
+        }
+        if ((target == TaskType.DAILY_REWARDS || (all && Config.dailyRewardsEnabled(ctx))) &&
+            !DailyStateStore.read(ctx).rewardsDone
+        ) {
+            if (ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
+                DailyRewardsPlugin.run(ctx, svc)
+            }
+        }
+    }
+}

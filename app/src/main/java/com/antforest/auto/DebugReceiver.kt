@@ -3,6 +3,11 @@ package com.antforest.auto
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.antforest.auto.core.AppLog
+import com.antforest.auto.core.DeviceCtl
+import com.antforest.auto.schedule.Scheduler
+import com.antforest.auto.task.TaskRunner
+import com.antforest.auto.task.TaskType
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -20,10 +25,11 @@ class DebugReceiver : BroadcastReceiver() {
         val cmd = intent.getStringExtra("cmd") ?: "status"
         AppLog.i("DebugReceiver: cmd=$cmd")
         when (cmd) {
-            "run" -> TaskRunner.launch(app, intent.getStringExtra("task") ?: "m1_probe", "adb")
+            "run" -> TaskRunner.launch(app, intent.getStringExtra("task") ?: TaskType.M1_PROBE.id, "adb")
             "schedule" -> {
                 val sec = intent.getIntExtra("sec", 60)
-                Scheduler.scheduleOnce(app, System.currentTimeMillis() + sec * 1000L, intent.getStringExtra("task") ?: "m1_probe")
+                val task = intent.getStringExtra("task") ?: TaskType.M1_PROBE.id
+                Scheduler.scheduleOnce(app, System.currentTimeMillis() + sec * 1000L, task)
                 App.scope.launch {
                     delay(1500)
                     AppLog.i("schedule: 预约完成，执行息屏 ok=${AutoService.instance?.lockScreen()}")

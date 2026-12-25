@@ -4,9 +4,10 @@ import android.app.Activity
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.core.net.toUri
+import com.antforest.auto.core.AppLog
 import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
@@ -59,7 +60,7 @@ class WakeActivity : Activity() {
         AppLog.i("WakeActivity: $r")
         i.getStringExtra(EXTRA_URI)?.let { uri ->
             runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                startActivity(Intent(Intent.ACTION_VIEW, uri.toUri()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 AppLog.i("WakeActivity: 前台跳板已发出 $uri")
             }.onFailure { AppLog.e("WakeActivity: 跳转失败", it) }
         }

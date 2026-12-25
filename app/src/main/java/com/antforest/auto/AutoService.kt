@@ -10,16 +10,20 @@ import android.os.Bundle
 import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.antforest.auto.core.AppLog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 /**
- * 无障碍执行器：手势、零弹窗截屏（takeScreenshot）、控件树读取、全局动作（Home / 锁屏）。
+ * 无障碍执行器：手势、零弹窗截屏（takeScreenshot）、控件树读取、全局动作（Home / 返回 / 锁屏）。
  */
 class AutoService : AccessibilityService() {
 
     companion object {
+        private const val SCREENSHOT_MIN_INTERVAL_MS = 1050L
+
         @Volatile
         var instance: AutoService? = null
             private set
@@ -85,8 +89,8 @@ class AutoService : AccessibilityService() {
     private var lastShotMs = 0L
 
     suspend fun screenshot(): Bitmap? {
-        val wait = 1050L - (System.currentTimeMillis() - lastShotMs)
-        if (wait > 0) kotlinx.coroutines.delay(wait)
+        val wait = SCREENSHOT_MIN_INTERVAL_MS - (System.currentTimeMillis() - lastShotMs)
+        if (wait > 0) delay(wait)
         lastShotMs = System.currentTimeMillis()
         return suspendCancellableCoroutine { cont ->
             try {
@@ -100,7 +104,8 @@ class AutoService : AccessibilityService() {
                             hb.close()
                             copy
                         } catch (t: Throwable) {
-                            AppLog.e("截图转换失败", t); null
+                            AppLog.e("截图转换失败", t)
+                            null
                         }
                         if (cont.isActive) cont.resume(bmp)
                     }
@@ -210,7 +215,6 @@ class AutoService : AccessibilityService() {
         return if (pkg == null) list else list.filter { it.packageName?.toString() == pkg }
     }
 
-    /** 深度优先遍历；visit 返回 false 时停止。 */
     private fun walk(
         node: AccessibilityNodeInfo,
         depth: Int,
@@ -226,7 +230,7 @@ class AutoService : AccessibilityService() {
 
     // ---------------- 全局动作 ----------------
 
-    fun home() = performGlobalAction(GLOBAL_ACTION_HOME)
-    fun back() = performGlobalAction(GLOBAL_ACTION_BACK)
-    fun lockScreen() = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+    fun home(): Boolean = performGlobalAction(GLOBAL_ACTION_HOME)
+    fun back(): Boolean = performGlobalAction(GLOBAL_ACTION_BACK)
+    fun lockScreen(): Boolean = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
 }

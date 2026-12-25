@@ -2,6 +2,10 @@ package com.antforest.auto
 
 import android.app.ActivityManager
 import android.app.Application
+import com.antforest.auto.core.AppLog
+import com.antforest.auto.data.CountdownStore
+import com.antforest.auto.data.DailyStateStore
+import com.antforest.auto.schedule.Scheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
