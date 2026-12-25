@@ -63,12 +63,14 @@ object TaskRunner {
             withTimeout(WATCHDOG_TIMEOUT_MS) {
                 when (taskType) {
                     TaskType.MORNING_COLLECT -> {
+                        val runM3 = ScheduleCalculator.shouldTriggerDailyActivities(taskType, LocalTime.now()) &&
+                            M3ActivitiesUseCase.hasPendingActivities(ctx)
                         morningEntered = ForestRoutineUseCase.execute(
                             ctx,
                             ForestRoutineSpec(
                                 steal = true,
                                 scanCountdowns = true,
-                                runM3 = true,
+                                runM3 = runM3,
                                 lockAfter = source == "alarm"
                             )
                         )
@@ -85,13 +87,26 @@ object TaskRunner {
                             )
                         )
                     }
-                    TaskType.COUNTDOWN_SNIPE, TaskType.HOURLY_STEAL -> {
+                    TaskType.COUNTDOWN_SNIPE -> {
                         ForestRoutineUseCase.execute(
                             ctx,
                             ForestRoutineSpec(
                                 steal = true,
                                 scanCountdowns = true,
                                 runM3 = false,
+                                lockAfter = source == "alarm"
+                            )
+                        )
+                    }
+                    TaskType.HOURLY_STEAL -> {
+                        val runM3 = ScheduleCalculator.shouldTriggerDailyActivities(taskType, LocalTime.now()) &&
+                            M3ActivitiesUseCase.hasPendingActivities(ctx)
+                        ForestRoutineUseCase.execute(
+                            ctx,
+                            ForestRoutineSpec(
+                                steal = true,
+                                scanCountdowns = true,
+                                runM3 = runM3,
                                 lockAfter = source == "alarm"
                             )
                         )

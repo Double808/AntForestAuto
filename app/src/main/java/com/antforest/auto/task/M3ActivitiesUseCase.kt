@@ -8,6 +8,7 @@ import com.antforest.auto.core.DeviceCtl
 import com.antforest.auto.core.Human
 import com.antforest.auto.data.Config
 import com.antforest.auto.data.DailyStateStore
+import com.antforest.auto.data.DailySummary
 import com.antforest.auto.game.plugins.DailyRewardsPlugin
 import com.antforest.auto.game.plugins.EnergyRainPlugin
 import com.antforest.auto.game.plugins.PatrolPlugin
@@ -19,6 +20,27 @@ import kotlinx.coroutines.delay
  * M3 日常活动编排用例（能量雨 / 打地鼠 / 保护地巡护 / 日常领奖励）。
  */
 object M3ActivitiesUseCase {
+
+    fun hasPendingActivities(
+        daily: DailySummary,
+        rainEnabled: Boolean,
+        moleEnabled: Boolean,
+        patrolEnabled: Boolean,
+        rewardsEnabled: Boolean
+    ): Boolean =
+        (rainEnabled && daily.energyRainRounds < 2) ||
+            (moleEnabled && !daily.whackMoleDone) ||
+            (patrolEnabled && !daily.patrolDone) ||
+            (rewardsEnabled && !daily.rewardsDone)
+
+    fun hasPendingActivities(ctx: Context): Boolean =
+        hasPendingActivities(
+            daily = DailyStateStore.read(ctx),
+            rainEnabled = Config.energyRainEnabled(ctx),
+            moleEnabled = Config.whackMoleEnabled(ctx),
+            patrolEnabled = Config.patrolEnabled(ctx),
+            rewardsEnabled = Config.dailyRewardsEnabled(ctx)
+        )
 
     suspend fun runStandalone(ctx: Context, target: TaskType) {
         val svc = AutoService.instance ?: run {

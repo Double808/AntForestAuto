@@ -46,7 +46,7 @@ fun M3ActivitiesCard(context: Context, daily: DailySummary) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("M3 日常活动 (今日 ${daily.day})", fontSize = 13.sp)
+                Text("M3 日常活动 · 12:00 后自动触发 (今日 ${daily.day})", fontSize = 13.sp)
                 OutlinedButton(onClick = { DailyStateStore.resetToday(context) }) { Text("重置今日") }
             }
             Text(

@@ -1,5 +1,6 @@
 package com.antforest.auto.schedule
 
+import com.antforest.auto.task.TaskType
 import java.time.LocalDateTime
 import java.time.LocalTime
 
@@ -9,6 +10,7 @@ import java.time.LocalTime
 object ScheduleCalculator {
 
     private val MORNING_RETRY_CUTOFF: LocalTime = LocalTime.of(7, 55)
+    val DAILY_ACTIVITIES_START_TIME: LocalTime = LocalTime.of(12, 0)
     const val MAX_MORNING_RETRIES = 3
     const val MORNING_RETRY_DELAY_MS = 120_000L
 
@@ -58,4 +60,13 @@ object ScheduleCalculator {
             nowTime.isBefore(MORNING_RETRY_CUTOFF) &&
             currentRetryCount < MAX_MORNING_RETRIES
     }
+
+    /**
+     * 日常活动（能量雨、打地鼠、保护地巡护、领奖励）触发时间策略：
+     * 07:00~12:00（含早间 07:00~08:00 高峰期）只执行能量收取与偷取，
+     * 12:00 及之后在定时任务中自动触发尚未完成的日常活动。
+     */
+    fun shouldTriggerDailyActivities(taskType: TaskType, nowTime: LocalTime): Boolean =
+        (taskType == TaskType.MORNING_COLLECT || taskType == TaskType.HOURLY_STEAL) &&
+            !nowTime.isBefore(DAILY_ACTIVITIES_START_TIME)
 }

@@ -1,5 +1,8 @@
 package com.antforest.auto.schedule
 
+import com.antforest.auto.data.DailySummary
+import com.antforest.auto.task.M3ActivitiesUseCase
+import com.antforest.auto.task.TaskType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,5 +126,40 @@ class ScheduleCalculatorTest {
                 currentRetryCount = 3
             )
         )
+    }
+
+    @Test
+    fun dailyActivitiesOnlyTriggerAtOrAfterNoon() {
+        // 07:00~08:00 及中午前只做偷取，不触发日常活动
+        for (time in listOf(
+            LocalTime.of(7, 0),
+            LocalTime.of(7, 5),
+            LocalTime.of(7, 30),
+            LocalTime.of(8, 0),
+            LocalTime.of(11, 59, 59)
+        )) {
+            assertFalse("morning at $time", ScheduleCalculator.shouldTriggerDailyActivities(TaskType.MORNING_COLLECT, time))
+            assertFalse("hourly at $time", ScheduleCalculator.shouldTriggerDailyActivities(TaskType.HOURLY_STEAL, time))
+        }
+
+        // 12:00 及之后允许触发日常活动
+        for (time in listOf(LocalTime.of(12, 0), LocalTime.of(12, 1, 30), LocalTime.of(18, 0))) {
+            assertTrue("morning at $time", ScheduleCalculator.shouldTriggerDailyActivities(TaskType.MORNING_COLLECT, time))
+            assertTrue("hourly at $time", ScheduleCalculator.shouldTriggerDailyActivities(TaskType.HOURLY_STEAL, time))
+        }
+
+        // 倒计时蹲点与仅收自己任务不夹带日常活动
+        assertFalse(ScheduleCalculator.shouldTriggerDailyActivities(TaskType.COUNTDOWN_SNIPE, LocalTime.of(12, 30)))
+        assertFalse(ScheduleCalculator.shouldTriggerDailyActivities(TaskType.COLLECT_OWN, LocalTime.of(12, 30)))
+    }
+
+    @Test
+    fun pendingDailyActivitiesCheckSkipsOnceCompletedOrDisabled() {
+        val doneAll = DailySummary("20261225", energyRainRounds = 2, whackMoleDone = true, patrolDone = true, rewardsDone = true)
+        assertFalse(M3ActivitiesUseCase.hasPendingActivities(doneAll, true, true, true, true))
+
+        val rainPending = doneAll.copy(energyRainRounds = 1)
+        assertTrue(M3ActivitiesUseCase.hasPendingActivities(rainPending, true, true, true, true))
+        assertFalse(M3ActivitiesUseCase.hasPendingActivities(rainPending, false, true, true, true))
     }
 }
