@@ -53,7 +53,8 @@ object AuthGuard {
      */
     suspend fun attemptRelogin(ctx: Context, svc: AutoService): Boolean {
         AppLog.i("AuthGuard: 开始执行自动重登...")
-        var tappedTrustLogin = false
+        var trustAttempts = 0
+        var lastTrustStep = -1
         var notAlipayAfterTrust = 0
         repeat(8) { step ->
             val pkg = svc.activePackage()
@@ -72,17 +73,29 @@ object AuthGuard {
             val trustBtn = svc.findNode(AlipayPage.PKG) { n ->
                 AuthPolicy.isTrustOneTapLabel(n.text?.toString().orEmpty())
             }
-            if (trustBtn != null && trustBtn.second.width() > 40) {
-                AppLog.i("AuthGuard: 命中信任设备一键登录，点击「${trustBtn.first.text}」@ ${trustBtn.second.toShortString()}")
-                Human.tapRect(svc, trustBtn.second)
-                tappedTrustLogin = true
+            if (state == PageState.LOGIN) {
                 notAlipayAfterTrust = 0
-                Human.sleep(3200, 4500)
-                return@repeat
+                val ready = trustBtn != null && trustBtn.first.isEnabled && trustBtn.second.width() > 40
+                when (AuthPolicy.trustAction(ready, trustAttempts, step - lastTrustStep)) {
+                    AuthPolicy.TrustAction.TAP -> {
+                        val sent = Human.tapRect(svc, requireNotNull(trustBtn).second)
+                        trustAttempts++
+                        lastTrustStep = step
+                        AppLog.i("AuthGuard: 一键登录第 ${trustAttempts} 次点击，手势完成=$sent")
+                        Human.sleep(3200, 4500)
+                        return@repeat
+                    }
+                    AuthPolicy.TrustAction.WAIT -> {
+                        AppLog.i("AuthGuard: 一键登录后仍在登录页，继续等待 (step=${step + 1}, ready=$ready)")
+                        Human.sleep(1800, 2400)
+                        return@repeat
+                    }
+                    AuthPolicy.TrustAction.FALLBACK -> Unit
+                }
             }
 
             // 已点过一键登录且正在过启动/过渡页；若登录完后支付宝退回桌面 (NOT_ALIPAY)，重新拉起蚂蚁森林确认登录态
-            if (tappedTrustLogin && (state == PageState.ALIPAY_OTHER || state == PageState.NOT_ALIPAY)) {
+            if (trustAttempts > 0 && (state == PageState.ALIPAY_OTHER || state == PageState.NOT_ALIPAY)) {
                 if (state == PageState.NOT_ALIPAY) {
                     notAlipayAfterTrust++
                     if (AuthPolicy.shouldRelaunchSchemeDuringTrustTransition(notAlipayAfterTrust)) {
@@ -115,7 +128,7 @@ object AuthGuard {
             // 2) 回退密码登录：需要本地已保存密码
             val pwd = CredentialStore.loadPassword(ctx)
             if (pwd.isNullOrEmpty()) {
-                AppLog.w("AuthGuard: 当前非一键信任登录页且未保存登录密码，跳过自动重登 (state=$state, texts=${texts.size})")
+                AppLog.w("AuthGuard: 未保存登录密码，结束重登 (state=$state, 一键尝试=$trustAttempts)")
                 return false
             }
 
@@ -173,8 +186,10 @@ object AuthGuard {
             }
         }
 
-        val finalState = AlipayPage.classify(svc.activePackage(), svc.collectTexts(AlipayPage.PKG))
+        val finalPkg = svc.activePackage()
+        val finalTexts = svc.collectTexts(AlipayPage.PKG)
+        val finalState = AlipayPage.classify(finalPkg, finalTexts)
         if (finalState == PageState.VERIFY) markVerifyCooldown(ctx)
-        return finalState == PageState.FOREST || finalState == PageState.ALIPAY_OTHER
+        return finalState == PageState.FOREST || (finalState == PageState.ALIPAY_OTHER && finalTexts.size > 3)
     }
 }

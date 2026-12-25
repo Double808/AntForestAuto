@@ -36,6 +36,17 @@ object AuthPolicy {
 
     fun isTrustOneTapLabel(text: String): Boolean = text.trim() in trustLoginLabels
 
+    enum class TrustAction { TAP, WAIT, FALLBACK }
+
+    // 一键登录提交后按钮可能暂时消失，页面仍带有登录文案。
+    fun trustAction(buttonReady: Boolean, attempts: Int, stepsSinceTap: Int): TrustAction = when {
+        attempts == 0 -> if (buttonReady) TrustAction.TAP else TrustAction.FALLBACK
+        stepsSinceTap < 3 -> TrustAction.WAIT
+        buttonReady && attempts == 1 -> TrustAction.TAP
+        !buttonReady && stepsSinceTap < 5 -> TrustAction.WAIT
+        else -> TrustAction.FALLBACK
+    }
+
     fun isKickedConfirmLabel(text: String): Boolean =
         text.contains("重新登录") || text.contains("去登录") || text == "确定"
 

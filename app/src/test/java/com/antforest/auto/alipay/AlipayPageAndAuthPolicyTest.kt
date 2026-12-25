@@ -6,6 +6,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AlipayPageAndAuthPolicyTest {
+    @Test
+    fun trustLoginWaitsForMissingButtonAndRetriesOnlyOnce() {
+        assertEquals(PageState.LOGIN, AlipayPage.classify(AlipayPage.PKG, listOf("一键登录")))
+        assertEquals(PageState.VERIFY, AlipayPage.classify(AlipayPage.PKG, listOf("一键登录", "安全验证")))
+        assertEquals(AuthPolicy.TrustAction.FALLBACK, AuthPolicy.trustAction(false, 0, 1))
+        assertEquals(AuthPolicy.TrustAction.TAP, AuthPolicy.trustAction(true, 0, 1))
+        for (step in 1..4) {
+            assertEquals(AuthPolicy.TrustAction.WAIT, AuthPolicy.trustAction(false, 1, step))
+        }
+        assertEquals(AuthPolicy.TrustAction.WAIT, AuthPolicy.trustAction(true, 1, 2))
+        assertEquals(AuthPolicy.TrustAction.TAP, AuthPolicy.trustAction(true, 1, 3))
+        assertEquals(AuthPolicy.TrustAction.FALLBACK, AuthPolicy.trustAction(true, 2, 3))
+        assertEquals(AuthPolicy.TrustAction.FALLBACK, AuthPolicy.trustAction(false, 1, 5))
+    }
 
     @Test
     fun classifyRecognizesAllPageStatesWithSecurityPrecedence() {

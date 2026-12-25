@@ -38,7 +38,7 @@ object AlipayPage {
         return when {
             verifyKeywords.any { it in all } -> PageState.VERIFY
             kickedKeywords.any { it in all } -> PageState.KICKED
-            loginKeywords.any { it in all } -> PageState.LOGIN
+            loginKeywords.any { it in all } || texts.any(AuthPolicy::isTrustOneTapLabel) -> PageState.LOGIN
             forestKeywords.count { it in all } >= 2 -> PageState.FOREST
             else -> PageState.ALIPAY_OTHER
         }
