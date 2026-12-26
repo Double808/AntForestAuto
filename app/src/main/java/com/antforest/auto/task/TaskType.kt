@@ -14,6 +14,7 @@ enum class TaskType(val id: String) {
     ENERGY_RAIN("energy_rain"),
     WHACK_MOLE("whack_mole"),
     PATROL("patrol"),
+    EARN_CHANCES("earn_chances"),
     DAILY_REWARDS("daily_rewards"),
     M3_ALL("m3_all"),
     M1_PROBE("m1_probe"),

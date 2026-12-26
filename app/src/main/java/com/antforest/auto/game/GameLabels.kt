@@ -15,6 +15,8 @@ object GameLabels {
     )
     private val timer = Regex("""00[:：](0[1-9]|[1-5]\d)(?!\d)""")
     private val count = Regex("""[×xX✕]\s*(\d+|[Oo])(?![\dA-Za-z])""")
+    private val badgeCount = Regex("""[×xX✕*%&+÷·.]\s*(\d{1,2}|[Oo])(?![\dA-Za-z])""")
+    private val bareBadgeCount = Regex("""^(\d{1,2}|[Oo])$""")
 
     fun rainStart(label: String): Boolean = label.trim().trimEnd('!', '！') in rainStarts
     fun rainInvite(label: String): Boolean = invites.any { label.trim().startsWith(it) }
@@ -29,8 +31,29 @@ object GameLabels {
 
     fun moleRunning(labels: List<String>): Boolean = moleSeconds(labels) != null
 
-    fun steps(labels: List<String>): Int? = labels.flatMap { text ->
-        count.findAll(text).map { m ->
+    fun steps(labels: List<String>): Int? = extractSteps(labels, count)
+
+    /**
+     * 专用于 GO 按钮右上角红色步数角标紧致 ROI 的解析：
+     * ML Kit 常将红底小字「×2」误识别为「%2」「&2」「*2」「2)」或丢失乘号仅留数字「2」。
+     */
+    fun badgeSteps(labels: List<String>): Int? {
+        steps(labels)?.let { return it }
+        extractSteps(labels, badgeCount)?.let { return it }
+        return labels.map { raw ->
+            raw.trim().trim { ch -> !ch.isLetterOrDigit() }
+        }.filter { it.isNotEmpty() }
+            .mapNotNull { text ->
+                val m = bareBadgeCount.matchEntire(text) ?: return@mapNotNull null
+                val raw = m.groupValues[1]
+                if (raw.equals("o", ignoreCase = true)) 0 else raw.toIntOrNull()
+            }
+            .distinct()
+            .singleOrNull()
+    }
+
+    private fun extractSteps(labels: List<String>, regex: Regex): Int? = labels.flatMap { text ->
+        regex.findAll(text).map { m ->
             val raw = m.groupValues[1]
             if (raw.equals("o", ignoreCase = true)) 0 else raw.toIntOrNull()
         }

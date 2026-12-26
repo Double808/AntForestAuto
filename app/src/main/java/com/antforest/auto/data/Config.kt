@@ -46,6 +46,8 @@ object Config {
     fun energyRainEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("m3_rain", true)
     fun whackMoleEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("m3_mole", true)
     fun patrolEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("m3_patrol", true)
+    fun chancesEnabled(ctx: Context) = sp(ctx).getBoolean("earn_chances", dailyRewardsEnabled(ctx))
+    fun setChancesEnabled(ctx: Context, enabled: Boolean) = sp(ctx).edit { putBoolean("earn_chances", enabled) }
     fun dailyRewardsEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("m3_rewards", true)
     fun energyRainFriend(ctx: Context): String = sp(ctx).getString("m3_rain_friend", "")!!
 
@@ -63,6 +65,28 @@ object Config {
         putBoolean("m3_rewards", rewards)
         putString("m3_rain_friend", rainFriend.trim())
     }
+
+    /** AI 视觉辅助配置（OpenAI 兼容接口，默认开启；填写 Base URL 与模型名后生效）。 */
+    fun aiEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("ai_enabled", true)
+    fun aiBaseUrl(ctx: Context): String = sp(ctx).getString("ai_base_url", "")!!
+    fun aiModel(ctx: Context): String = sp(ctx).getString("ai_model", "")!!
+    fun aiTimeoutSec(ctx: Context): Int = sp(ctx).getInt("ai_timeout_sec", 25).coerceIn(8, 60)
+
+    fun setAiConfig(
+        ctx: Context,
+        enabled: Boolean,
+        baseUrl: String,
+        model: String,
+        timeoutSec: Int = aiTimeoutSec(ctx)
+    ) = sp(ctx).edit {
+        putBoolean("ai_enabled", enabled)
+        putString("ai_base_url", baseUrl.trim())
+        putString("ai_model", model.trim())
+        putInt("ai_timeout_sec", timeoutSec.coerceIn(8, 60))
+    }
+
+    fun isAiReady(ctx: Context): Boolean =
+        aiEnabled(ctx) && aiBaseUrl(ctx).isNotBlank() && aiModel(ctx).isNotBlank()
 
     fun inWindow(now: LocalTime, start: String, end: String): Boolean =
         TimeWindow.inWindow(now, start, end)

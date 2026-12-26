@@ -41,6 +41,15 @@ class DebugReceiver : BroadcastReceiver() {
             }
             "lock" -> AppLog.i("lock ok=${AutoService.instance?.lockScreen()}")
             "keepalive" -> KeepAliveService.start(app)
+            "ai_test" -> App.scope.launch {
+                val res = com.antforest.auto.ai.AiVisionClient.testConnection(
+                    app,
+                    com.antforest.auto.data.Config.aiBaseUrl(app),
+                    com.antforest.auto.data.Config.aiModel(app),
+                    null
+                )
+                AppLog.i("ai_test: ${res.getOrElse { "失败: ${it.message}" }}")
+            }
             else -> AppLog.i(
                 "status: a11y=${AutoService.instance != null} 亮屏=${DeviceCtl.isInteractive(app)} " +
                     "锁屏=${DeviceCtl.isKeyguardLocked(app)} 安全锁=${DeviceCtl.isDeviceSecure(app)} " +

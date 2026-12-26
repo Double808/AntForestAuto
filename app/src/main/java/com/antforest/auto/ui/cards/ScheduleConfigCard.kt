@@ -1,32 +1,43 @@
 package com.antforest.auto.ui.cards
 
 import android.content.Context
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.antforest.auto.core.AppLog
+import android.app.TimePickerDialog
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import com.antforest.auto.data.Config
 import com.antforest.auto.data.CountdownStore
 import com.antforest.auto.data.DoubleClickMode
 import com.antforest.auto.schedule.Scheduler
 import com.antforest.auto.task.TaskType
+import java.time.LocalTime
+import java.util.Locale
+
+@Composable
+internal fun Toggle(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange)
+        .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+internal fun TimeButton(title: String, value: String, change: (String) -> Unit) {
+    val context = LocalContext.current
+    val time = runCatching { LocalTime.parse(value) }.getOrNull()
+    OutlinedButton(onClick = {
+        TimePickerDialog(context, { _, hour, minute ->
+            change(String.format(Locale.ROOT, "%02d:%02d", hour, minute))
+        }, time?.hour ?: 7, time?.minute ?: 0, true).show()
+    }) { Text("$title  ${if (time == null) "请选择" else value}") }
+}
 
 @Composable
 fun ScheduleConfigCard(context: Context) {
@@ -36,74 +47,47 @@ fun ScheduleConfigCard(context: Context) {
     var dcMode by remember { mutableStateOf(Config.doubleClickModeEnum(context)) }
     var snipeOn by remember { mutableStateOf(Config.snipeEnabled(context)) }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("每日早间收割 (+0~4分抖动)", fontSize = 13.sp)
-                Switch(checked = morningOn, onCheckedChange = {
-                    morningOn = it
-                    Config.setMorningSchedule(context, it, morningTime.trim())
-                    if (it) Scheduler.scheduleNextMorning(context)
-                    else Scheduler.cancel(context, TaskType.MORNING_COLLECT)
-                })
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    morningTime,
-                    { morningTime = it },
-                    Modifier.weight(1f),
-                    label = { Text("早间时间 HH:mm") },
-                    singleLine = true
-                )
-                Button(onClick = {
-                    Config.setMorningSchedule(context, morningOn, morningTime.trim())
-                    if (morningOn) Scheduler.scheduleNextMorning(context)
-                    else Scheduler.cancel(context, TaskType.MORNING_COLLECT)
-                }) { Text("生效") }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("07:00、07:30 及 08:00~23:00 定时收取 (+0~3分抖动)", fontSize = 13.sp)
-                Switch(checked = hourlyOn, onCheckedChange = {
-                    hourlyOn = it
-                    Config.setHourlyEnabled(context, it)
-                    if (it) Scheduler.scheduleNextHourlySteal(context)
-                    else Scheduler.cancel(context, TaskType.HOURLY_STEAL)
-                })
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("自己和好友倒计时自动收取", fontSize = 13.sp)
-                Switch(checked = snipeOn, onCheckedChange = {
-                    snipeOn = it
-                    Config.setSnipeEnabled(context, it)
-                    if (it) CountdownStore.scheduleNextSnipe(context)
-                    else Scheduler.cancel(context, TaskType.COUNTDOWN_SNIPE)
-                })
-            }
-            Text("双击卡策略（收好友两次能量）", fontSize = 13.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DoubleClickMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = dcMode == mode,
-                        onClick = {
-                            dcMode = mode
-                            Config.setDoubleClickMode(context, mode.code)
-                            AppLog.i("双击卡策略已切换为: ${mode.code}")
-                        },
-                        label = { Text(mode.displayLabel) }
-                    )
-                }
+    fun saveMorning() {
+        Config.setMorningSchedule(context, morningOn, morningTime)
+        if (morningOn) Scheduler.scheduleNextMorning(context)
+        else Scheduler.cancel(context, TaskType.MORNING_COLLECT)
+    }
+
+    Section("定时收取") {
+        Toggle("每日早间收取", morningOn) {
+            morningOn = it
+            saveMorning()
+        }
+        TimeButton("早间时间", morningTime) {
+            morningTime = it
+            saveMorning()
+        }
+        Hint("将在设定时间后的 4 分钟内开始。")
+        HorizontalDivider()
+        Toggle("定时收取好友能量", hourlyOn) {
+            hourlyOn = it
+            Config.setHourlyEnabled(context, it)
+            if (it) Scheduler.scheduleNextHourlySteal(context)
+            else Scheduler.cancel(context, TaskType.HOURLY_STEAL)
+        }
+        Hint("每天 07:00、07:30 及 08:00 至 23:00 每整点收取，最多延后 3 分钟。")
+        HorizontalDivider()
+        Toggle("能量成熟后自动补收", snipeOn) {
+            snipeOn = it
+            Config.setSnipeEnabled(context, it)
+            if (it) CountdownStore.scheduleNextSnipe(context)
+            else Scheduler.cancel(context, TaskType.COUNTDOWN_SNIPE)
+        }
+        Hint("根据自己和好友的倒计时安排补收。")
+    }
+    Section("双击卡") {
+        Hint("使用双击卡时，可再次收取好友能量。")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DoubleClickMode.entries.forEach { mode ->
+                FilterChip(selected = dcMode == mode, onClick = {
+                    dcMode = mode
+                    Config.setDoubleClickMode(context, mode.code)
+                }, label = { Text(mode.displayLabel) })
             }
         }
     }

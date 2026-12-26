@@ -3,6 +3,7 @@ package com.antforest.auto.game.plugins
 import android.content.Context
 import android.graphics.Rect
 import com.antforest.auto.AutoService
+import com.antforest.auto.ai.AiVisionAssistant
 import com.antforest.auto.alipay.AlipayPage
 import com.antforest.auto.alipay.ForestNavigator
 import com.antforest.auto.core.AppLog
@@ -24,7 +25,8 @@ import kotlin.math.abs
 object DailyRewardsPlugin {
 
     private const val MAX_SCROLL_PAGES = 5
-    private const val MAX_BROWSE_TASKS_PER_RUN = 15
+    private const val MAX_BROWSE_TASKS_PER_RUN = 22
+    private const val MAX_TASK_LOTTERY_DRAWS = 6
     private const val MIUI_SECURITY_PKG = "com.miui.securitycenter"
     private val miuiAllowLabels = setOf("允许", "始终允许", "打开", "继续打开", "确认")
 
@@ -58,33 +60,62 @@ object DailyRewardsPlugin {
         )
 
         var totalClaimed = 0
-        // 阶段 1：先扫一遍抽屉（含滚屏），把签到和所有现成可领取奖励收掉
-        totalClaimed += claimAllVisibleWithScroll(svc, screenW, screenH)
+        var totalBrowseDone = 0
+        val lotteryDrawsCounter = IntArray(1)
+        val attemptedBrowseKeys = HashSet<String>(DailyStateStore.read(ctx).failedRewardTasks)
 
-        // 阶段 2：滚回顶部，执行白名单内的安全页内浏览任务
-        val browseDone = runSafeBrowseTasks(ctx, svc, screenW, screenH)
+        // 支持最多 2 轮：领奖（含任务行抽1次抽奖）后列表可能弹出新任务，自动续做新任务并回查领奖
+        for (round in 1..2) {
+            if (!ensureInDrawer(svc)) break
+            if (round > 1) scrollDrawerToTop(svc, screenW, screenH)
 
-        // 阶段 3：若完成了浏览任务，回查抽屉领取新解锁的奖励与顶部阶梯大奖
-        if (browseDone > 0 && ensureInDrawer(svc)) {
-            scrollDrawerToTop(svc, screenW, screenH)
-            totalClaimed += claimAllVisibleWithScroll(svc, screenW, screenH)
-            totalClaimed += tryClaimMilestoneRewards(svc, screenW, screenH)
+            val preClaimed = claimAllVisibleWithScroll(svc, screenW, screenH, lotteryDrawsCounter)
+            totalClaimed += preClaimed
+
+            val browseDone = runSafeBrowseTasks(
+                ctx = ctx,
+                svc = svc,
+                screenW = screenW,
+                screenH = screenH,
+                attemptedKeys = attemptedBrowseKeys,
+                maxRemaining = (MAX_BROWSE_TASKS_PER_RUN - totalBrowseDone).coerceAtLeast(0)
+            )
+            totalBrowseDone += browseDone
+
+            var postClaimed = 0
+            if ((browseDone > 0 || preClaimed > 0) && ensureInDrawer(svc)) {
+                scrollDrawerToTop(svc, screenW, screenH)
+                postClaimed += claimAllVisibleWithScroll(svc, screenW, screenH, lotteryDrawsCounter)
+                postClaimed += tryClaimMilestoneRewards(svc, screenW, screenH)
+                totalClaimed += postClaimed
+            }
+
+            // 本轮有新领奖（可能解锁新任务）且未达上限时，继续第 2 轮查漏补缺
+            val unlockedMore = (preClaimed + postClaimed) > 0 && totalBrowseDone < MAX_BROWSE_TASKS_PER_RUN
+            if (!unlockedMore) break
+            AppLog.i("日常领奖励: 第 $round 轮领取 ${preClaimed + postClaimed} 项，检查是否弹出新任务")
         }
 
         val afterProgress = DailyRewardsPolicy.parseTaskProgress(svc.collectTexts(AlipayPage.PKG))
+        val drawerIntact = isDrawerOpen(svc)
         closeDrawer(svc)
 
-        DailyStateStore.markRewards(ctx)
-        AppLog.i(
-            "日常领奖励: 本轮完成，共领取 $totalClaimed 项，完成浏览任务 $browseDone 个" +
-                (afterProgress?.let { "，任务进度=${it.first}/${it.second}" } ?: "")
-        )
+        if (drawerIntact || totalClaimed > 0 || totalBrowseDone > 0) {
+            DailyStateStore.markRewards(ctx)
+            AppLog.i(
+                "日常领奖励: 本轮完成，共领取 $totalClaimed 项，完成浏览任务 $totalBrowseDone 个，任务抽奖 ${lotteryDrawsCounter[0]} 次" +
+                    (afterProgress?.let { "，任务进度=${it.first}/${it.second}" } ?: "")
+            )
+        } else {
+            AppLog.w("日常领奖励: 抽屉中途丢失且本轮未完成任何项目，不标记完成并保留重试机会")
+        }
         return totalClaimed
     }
 
     /** 确认「领奖励」抽屉是否处于打开状态。 */
-    private fun isDrawerOpen(svc: AutoService): Boolean {
+    internal fun isDrawerOpen(svc: AutoService): Boolean {
         if (svc.activePackage() != AlipayPage.PKG) return false
+        if (DailyRewardsPolicy.isLotteryOverlayOpen(svc.collectTexts(AlipayPage.PKG))) return false
         val closeBtn = svc.findNode(AlipayPage.PKG) { n ->
             n.contentDescription?.toString()?.contains("关闭奖励弹窗") == true
         }
@@ -93,7 +124,7 @@ object DailyRewardsPlugin {
     }
 
     /** 从森林首页点击「领奖励」并轮询确认抽屉已弹出。 */
-    private suspend fun openDrawer(svc: AutoService): Boolean {
+    internal suspend fun openDrawer(svc: AutoService): Boolean {
         if (isDrawerOpen(svc)) return true
 
         val clicked = clickEntryFromHome(svc)
@@ -121,15 +152,15 @@ object DailyRewardsPlugin {
             return Human.tapRect(svc, node.second)
         }
 
-        // 2) OCR 扫描中下半屏（覆盖森林按钮区与森林广场）
+        // 2) OCR 精确扫描中下半屏（提取「领奖励」子串框，防止与左侧「乐园 / 背包」合并点偏）
         val bmp = svc.screenshot() ?: return false
         return try {
             val w = bmp.width
             val h = bmp.height
             val roi = Rect(0, (h * 0.50f).toInt(), w, (h * 0.85f).toInt())
-            val hit = Vision.findOcr(Vision.ocr(bmp, roi), "领奖励")
+            val hit = Vision.findOcrExact(bmp, roi, "领奖励")
             if (hit != null) {
-                AppLog.i("日常领奖励: OCR 点击「领奖励」@ ${hit.bounds.toShortString()}")
+                AppLog.i("日常领奖励: OCR 点击「领奖励」(${hit.text}) @ ${hit.bounds.toShortString()}")
                 Human.tapRect(svc, hit.bounds)
             } else {
                 AppLog.w("日常领奖励: 首页未识别到「领奖励」入口")
@@ -140,14 +171,16 @@ object DailyRewardsPlugin {
         }
     }
 
-    /** 逐屏扫描可见视口内的可领奖按钮并点击（最多滚屏 MAX_SCROLL_PAGES 次）。 */
+    /** 逐屏扫描可见视口内的可领奖按钮及任务行「去抽奖」按钮并处理（最多滚屏 MAX_SCROLL_PAGES 次）。 */
     private suspend fun claimAllVisibleWithScroll(
         svc: AutoService,
         screenW: Int,
-        screenH: Int
+        screenH: Int,
+        lotteryDrawsCounter: IntArray
     ): Int {
         var claimed = 0
         var lastSignature = ""
+        val attemptedLotteryKeys = HashSet<String>()
 
         for (page in 0..MAX_SCROLL_PAGES) {
             if (!ensureInDrawer(svc)) break
@@ -155,9 +188,15 @@ object DailyRewardsPlugin {
             var pageClicks = 0
             var lastClickedKey = ""
             var samePosStreak = 0
-            while (pageClicks < 6 && ensureInDrawer(svc)) {
+            while (pageClicks < 8 && ensureInDrawer(svc)) {
                 dismissPopupIfAny(svc, screenW, screenH)
-                val target = findVisibleClaimButton(svc, screenW, screenH) ?: break
+                val claimTarget = findVisibleClaimButton(svc, screenW, screenH)
+                val lotteryTarget = if (claimTarget == null && lotteryDrawsCounter[0] < MAX_TASK_LOTTERY_DRAWS) {
+                    findVisibleTaskLotteryButton(svc, screenW, screenH, page, attemptedLotteryKeys)
+                } else null
+                val target = claimTarget ?: lotteryTarget ?: break
+                val isTaskLottery = claimTarget == null
+
                 val posKey = "${target.label}@${target.bounds.left},${target.bounds.top}"
                 if (posKey == lastClickedKey) {
                     samePosStreak++
@@ -169,15 +208,31 @@ object DailyRewardsPlugin {
                     lastClickedKey = posKey
                     samePosStreak = 0
                 }
-                AppLog.i("日常领奖励: 点击领奖 [${target.label}] @ ${target.bounds.toShortString()}")
+
+                if (isTaskLottery) {
+                    attemptedLotteryKeys += "p$page@${target.bounds.top / 80}"
+                    AppLog.i("日常领奖励: 点击任务行抽奖 [${target.label}] @ ${target.bounds.toShortString()}")
+                } else {
+                    AppLog.i("日常领奖励: 点击领奖 [${target.label}] @ ${target.bounds.toShortString()}")
+                }
                 if (!Human.tapRect(svc, target.bounds)) break
                 claimed++
                 pageClicks++
-                Human.sleep(1100, 1550)
-                // 若点击「去抽奖」或「立即领取(x1)」弹出森林寻宝抽奖浮层，先抽完再继续
-                val drawn = handleLotteryOverlayIfPresent(svc, screenW, screenH)
-                if (drawn > 0) {
-                    samePosStreak = 0
+                Human.sleep(1200, 1650)
+
+                // 若点击「立即领取」(如淘宝/玩一玩抽1次) 或任务行「去抽奖」弹出了抽奖浮层，自动完成本次单抽并收下奖励
+                if (isTaskLottery || DailyRewardsPolicy.isLotteryOverlayOpen(svc.collectTexts(AlipayPage.PKG))) {
+                    if (lotteryDrawsCounter[0] < MAX_TASK_LOTTERY_DRAWS &&
+                        completeSingleTaskLotteryDraw(svc, screenW, screenH, lotteryDrawsCounter)
+                    ) {
+                        continue
+                    }
+                }
+
+                if (!isDrawerOpen(svc)) {
+                    recoverToDrawer(svc)
+                    if (!isDrawerOpen(svc)) break
+                    continue
                 }
                 dismissPopupIfAny(svc, screenW, screenH)
                 if (!isDrawerOpen(svc)) {
@@ -185,6 +240,7 @@ object DailyRewardsPlugin {
                 }
             }
 
+            if (!isDrawerOpen(svc)) break
             if (isAtDrawerBottom(svc, screenH)) {
                 AppLog.i("日常领奖励: 领奖扫描已达抽屉底部 (第 ${page + 1} 屏)")
                 break
@@ -204,7 +260,160 @@ object DailyRewardsPlugin {
         return claimed
     }
 
-    /** 查找当前可见视口内可领奖或待抽奖按钮（控件树放宽 isClickable + 右侧列 OCR 兜底）。 */
+    /** 查找任务列表行内的「去抽奖」按钮（严格排除顶部「森林寻宝 xN」卡片，仅匹配右侧任务列按钮）。 */
+    private fun findVisibleTaskLotteryButton(
+        svc: AutoService,
+        screenW: Int,
+        screenH: Int,
+        page: Int,
+        attemptedKeys: Set<String>
+    ): ActionCandidate? {
+        val headerVisible = svc.findNode(AlipayPage.PKG) { n ->
+            n.text?.toString()?.contains("我的活力值") == true
+        }?.second?.let { it.top in 200..(screenH / 2) && it.height() > 15 } == true
+        val minTop = if (headerVisible) (screenH * 0.42f).toInt() else (screenH * 0.21f).toInt()
+
+        val nodes = svc.findAllNodes(AlipayPage.PKG, limit = 80) { n ->
+            val label = n.text?.toString()?.trim().orEmpty()
+            DailyRewardsPolicy.isLotteryEntryLabel(label)
+        }
+        val match = nodes.firstOrNull { (_, r) ->
+            val rowKey = "p$page@${r.top / 80}"
+            rowKey !in attemptedKeys &&
+                r.left >= (screenW * 0.65f).toInt() &&
+                r.top >= minTop &&
+                DailyRewardsPolicy.isVisibleInViewport(r.left, r.top, r.right, r.bottom, screenW, screenH)
+        } ?: return null
+        return ActionCandidate(match.first.text?.toString()?.trim().orEmpty(), match.second)
+    }
+
+    /**
+     * 处理任务触发的抽奖浮层：只抽 1 次（不消耗用户存量次数），关闭结果弹窗并返回「领奖励」抽屉。
+     */
+    private suspend fun completeSingleTaskLotteryDraw(
+        svc: AutoService,
+        screenW: Int,
+        screenH: Int,
+        lotteryDrawsCounter: IntArray
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + 2600L
+        while (System.currentTimeMillis() < deadline) {
+            if (DailyRewardsPolicy.isLotteryOverlayOpen(svc.collectTexts(AlipayPage.PKG))) break
+            delay(350)
+        }
+        if (svc.activePackage() != AlipayPage.PKG) return false
+        if (!DailyRewardsPolicy.isLotteryOverlayOpen(svc.collectTexts(AlipayPage.PKG))) {
+            return isDrawerOpen(svc)
+        }
+
+        val drawBtn = findLotteryDrawButton(svc, screenW, screenH)
+        if (drawBtn == null) {
+            AppLog.w("日常领奖励: 检测到抽奖浮层但未找到单次抽奖按钮，返回抽屉")
+            closeLotteryOverlayToDrawer(svc)
+            return false
+        }
+
+        lotteryDrawsCounter[0]++
+        AppLog.i("日常领奖励: 抽奖浮层点击 [${drawBtn.label}] @ ${drawBtn.bounds.toShortString()} (第 ${lotteryDrawsCounter[0]} 次)")
+        if (!Human.tapRect(svc, drawBtn.bounds)) {
+            closeLotteryOverlayToDrawer(svc)
+            return false
+        }
+
+        // 等待转盘/开奖动画结束，再关闭结果弹窗（「收下奖励 / 开心收下 / 我知道了」）
+        Human.sleep(3800, 4600)
+        dismissLotteryResultPopup(svc, screenW, screenH)
+        Human.sleep(900, 1300)
+        // 若结果弹得略晚，补查一次
+        if (!isDrawerOpen(svc)) {
+            dismissLotteryResultPopup(svc, screenW, screenH)
+        }
+        closeLotteryOverlayToDrawer(svc)
+        return true
+    }
+
+    private suspend fun findLotteryDrawButton(svc: AutoService, screenW: Int, screenH: Int): ActionCandidate? {
+        val node = svc.findNode(AlipayPage.PKG) { n ->
+            val label = n.text?.toString()?.trim().orEmpty()
+                .ifEmpty { n.contentDescription?.toString()?.trim().orEmpty() }
+            DailyRewardsPolicy.isLotteryDrawButtonLabel(label)
+        }
+        if (node != null && DailyRewardsPolicy.isVisibleInViewport(
+                node.second.left, node.second.top, node.second.right, node.second.bottom, screenW, screenH
+            )
+        ) {
+            val label = node.first.text?.toString()?.trim().orEmpty()
+                .ifEmpty { node.first.contentDescription?.toString()?.trim().orEmpty() }
+            return ActionCandidate(label, node.second)
+        }
+
+        val bmp = svc.screenshot() ?: return null
+        return try {
+            val roi = Rect(
+                (bmp.width * 0.15f).toInt(),
+                (bmp.height * 0.45f).toInt(),
+                (bmp.width * 0.85f).toInt(),
+                (bmp.height * 0.88f).toInt()
+            )
+            val hit = Vision.ocr(bmp, roi).firstOrNull { item ->
+                DailyRewardsPolicy.isLotteryDrawButtonLabel(item.text)
+            }
+            hit?.let { ActionCandidate(it.text.trim(), it.bounds) }
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private suspend fun dismissLotteryResultPopup(svc: AutoService, screenW: Int, screenH: Int): Boolean {
+        val node = svc.findNode(AlipayPage.PKG) { n ->
+            val label = n.text?.toString()?.trim().orEmpty()
+                .ifEmpty { n.contentDescription?.toString()?.trim().orEmpty() }
+            DailyRewardsPolicy.isLotteryResultDismissLabel(label)
+        }
+        if (node != null && DailyRewardsPolicy.isVisibleInViewport(
+                node.second.left, node.second.top, node.second.right, node.second.bottom, screenW, screenH
+            )
+        ) {
+            val label = node.first.text?.toString()?.trim().orEmpty()
+                .ifEmpty { node.first.contentDescription?.toString()?.trim().orEmpty() }
+            AppLog.i("日常领奖励: 关闭抽奖结果弹窗 [$label] @ ${node.second.toShortString()}")
+            Human.tapRect(svc, node.second)
+            Human.sleep(800, 1200)
+            return true
+        }
+
+        val bmp = svc.screenshot() ?: return false
+        return try {
+            val roi = Rect(
+                (bmp.width * 0.18f).toInt(),
+                (bmp.height * 0.48f).toInt(),
+                (bmp.width * 0.82f).toInt(),
+                (bmp.height * 0.88f).toInt()
+            )
+            val hit = Vision.ocr(bmp, roi).firstOrNull { item ->
+                DailyRewardsPolicy.isLotteryResultDismissLabel(item.text)
+            }
+            if (hit != null) {
+                AppLog.i("日常领奖励: OCR 关闭抽奖结果弹窗 [${hit.text.trim()}] @ ${hit.bounds.toShortString()}")
+                Human.tapRect(svc, hit.bounds)
+                Human.sleep(800, 1200)
+                true
+            } else false
+        } finally {
+            bmp.recycle()
+        }
+    }
+
+    private suspend fun closeLotteryOverlayToDrawer(svc: AutoService) {
+        repeat(2) {
+            if (isDrawerOpen(svc)) return
+            if (svc.activePackage() != AlipayPage.PKG) return
+            svc.back()
+            Human.sleep(900, 1300)
+        }
+    }
+
+    /** 查找当前可见视口内可领奖按钮（控件树放宽 isClickable + 右侧列 OCR 兜底）。 */
     private suspend fun findVisibleClaimButton(
         svc: AutoService,
         screenW: Int,
@@ -212,7 +421,7 @@ object DailyRewardsPlugin {
     ): ActionCandidate? {
         val nodes = svc.findAllNodes(AlipayPage.PKG, limit = 120) { n ->
             val label = n.text?.toString()?.trim().orEmpty().ifEmpty { n.contentDescription?.toString()?.trim().orEmpty() }
-            DailyRewardsPolicy.isClaimableButtonLabel(label) || DailyRewardsPolicy.isLotteryEntryLabel(label)
+            DailyRewardsPolicy.isClaimableButtonLabel(label)
         }
         val visibleNode = nodes.firstOrNull { (_, r) ->
             DailyRewardsPolicy.isVisibleInViewport(r.left, r.top, r.right, r.bottom, screenW, screenH)
@@ -233,7 +442,7 @@ object DailyRewardsPlugin {
                 bmp.height - 60
             )
             val hit = Vision.ocr(bmp, roi).firstOrNull { item ->
-                (DailyRewardsPolicy.isClaimableButtonLabel(item.text) || DailyRewardsPolicy.isLotteryEntryLabel(item.text)) &&
+                (DailyRewardsPolicy.isClaimableButtonLabel(item.text)) &&
                     DailyRewardsPolicy.isVisibleInViewport(
                         item.bounds.left,
                         item.bounds.top,
@@ -249,152 +458,80 @@ object DailyRewardsPlugin {
         }
     }
 
-    /**
-     * 处理「森林寻宝」抽奖浮层：
-     * 点「立即领取(x1)」或「去抽奖」后会弹出抽奖转盘浮层，必须点击「立即抽奖 / 抽一抽」并收下奖品才算完成领取。
-     */
-    private suspend fun handleLotteryOverlayIfPresent(
-        svc: AutoService,
-        screenW: Int,
-        screenH: Int
-    ): Int {
-        if (!isLotteryOverlayVisible(svc)) return 0
-
-        var draws = 0
-        for (attempt in 1..5) {
-            if (svc.activePackage() != AlipayPage.PKG) break
-            val drawBtn = findLotteryDrawButton(svc, screenW, screenH)
-            if (drawBtn == null) {
-                if (draws == 0) {
-                    AppLog.w("日常领奖励: 检测到抽奖浮层但未识别到抽奖按钮，尝试关闭浮层")
-                }
-                break
-            }
-            AppLog.i("日常领奖励: 抽奖浮层点击 [${drawBtn.label}] @ ${drawBtn.bounds.toShortString()} (第 ${attempt} 次)")
-            if (!Human.tapRect(svc, drawBtn.bounds)) break
-            draws++
-
-            // 等待转盘旋转与开奖结果弹出
-            Human.sleep(4500, 5400)
-            dismissLotteryResultIfAny(svc, screenW, screenH)
-            Human.sleep(900, 1300)
-
-            if (!isLotteryOverlayVisible(svc)) break
-        }
-
-        // 若抽奖浮层仍停留在屏幕上，点击底部 × 关闭回到抽屉
-        if (isLotteryOverlayVisible(svc)) {
-            closeLotteryOverlay(svc, screenW, screenH)
-        }
-        return draws
-    }
-
-    private fun isLotteryOverlayVisible(svc: AutoService): Boolean {
-        if (svc.activePackage() != AlipayPage.PKG) return false
-        return DailyRewardsPolicy.isLotteryOverlayOpen(svc.collectTexts(AlipayPage.PKG))
-    }
-
-    private suspend fun findLotteryDrawButton(
-        svc: AutoService,
-        screenW: Int,
-        screenH: Int
-    ): ActionCandidate? {
-        val node = svc.findAllNodes(AlipayPage.PKG, limit = 60) { n ->
-            val label = n.text?.toString()?.trim().orEmpty().ifEmpty { n.contentDescription?.toString()?.trim().orEmpty() }
-            DailyRewardsPolicy.isLotteryDrawButtonLabel(label)
-        }.firstOrNull { (_, r) ->
-            DailyRewardsPolicy.isVisibleInViewport(r.left, r.top, r.right, r.bottom, screenW, screenH)
-        }
-        if (node != null) {
-            val label = node.first.text?.toString()?.trim().orEmpty()
-                .ifEmpty { node.first.contentDescription?.toString()?.trim().orEmpty() }
-            return ActionCandidate(label, node.second)
-        }
-
-        // 森林寻宝的黄色「立即抽奖」按钮为图片渲染，必须用 OCR 定位中下半屏
-        val bmp = svc.screenshot() ?: return null
-        return try {
-            val roi = Rect(
-                (bmp.width * 0.14f).toInt(),
-                (bmp.height * 0.56f).toInt(),
-                (bmp.width * 0.86f).toInt(),
-                (bmp.height * 0.84f).toInt()
-            )
-            val hit = Vision.ocr(bmp, roi).firstOrNull { item ->
-                DailyRewardsPolicy.isLotteryDrawButtonLabel(item.text)
-            }
-            hit?.let { ActionCandidate(it.text.trim(), it.bounds) }
-        } finally {
-            bmp.recycle()
-        }
-    }
-
-    private suspend fun dismissLotteryResultIfAny(svc: AutoService, screenW: Int, screenH: Int) {
-        dismissPopupIfAny(svc, screenW, screenH)
-        val bmp = svc.screenshot() ?: return
-        val hit = try {
-            val roi = Rect(
-                (bmp.width * 0.14f).toInt(),
-                (bmp.height * 0.50f).toInt(),
-                (bmp.width * 0.86f).toInt(),
-                (bmp.height * 0.86f).toInt()
-            )
-            Vision.ocr(bmp, roi).firstOrNull { item ->
-                val t = item.text.trim()
-                DailyRewardsPolicy.isPopupDismissLabel(t) || t.contains("开心收下") || t.contains("收下奖励") || t.contains("收下")
-            }
-        } finally {
-            bmp.recycle()
-        }
-        if (hit != null) {
-            AppLog.i("日常领奖励: OCR 关闭抽奖结果弹窗 [${hit.text.trim()}] @ ${hit.bounds.toShortString()}")
-            Human.tapRect(svc, hit.bounds)
-            Human.sleep(800, 1100)
-        }
-    }
-
-    private suspend fun closeLotteryOverlay(svc: AutoService, screenW: Int, screenH: Int) {
-        AppLog.i("日常领奖励: 关闭森林寻宝抽奖浮层")
-        // 底部居中圆形关闭按钮 ×（实测位于 0.50w, 0.85h）
-        val pt = Vision.pt(screenW, screenH, 0.50f, 0.85f)
-        Human.tap(svc, pt.x, pt.y)
-        Human.sleep(800, 1100)
-        if (isLotteryOverlayVisible(svc)) {
-            svc.back()
-            Human.sleep(900, 1200)
-        }
-    }
-
     /** 滚回抽屉顶部后，逐屏挑选白名单内的安全页内浏览任务执行。 */
     private suspend fun runSafeBrowseTasks(
         ctx: Context,
         svc: AutoService,
         screenW: Int,
-        screenH: Int
+        screenH: Int,
+        attemptedKeys: MutableSet<String>,
+        maxRemaining: Int
     ): Int {
-        if (!ensureInDrawer(svc)) return 0
+        if (maxRemaining <= 0 || !ensureInDrawer(svc)) return 0
         scrollDrawerToTop(svc, screenW, screenH)
 
         var completed = 0
-        val attemptedKeys = HashSet<String>(DailyStateStore.read(ctx).failedRewardTasks)
 
         for (page in 0..4) {
-            if (completed >= MAX_BROWSE_TASKS_PER_RUN || !ensureInDrawer(svc)) break
+            if (completed >= maxRemaining) break
+            if (!ensureInDrawer(svc)) {
+                AppLog.w("日常领奖励: 浏览任务阶段抽屉丢失，尝试 AI/森林导航恢复抽屉")
+                AiVisionAssistant.recoverScreen(ctx, svc, "关闭无关弹窗并返回蚂蚁森林「领奖励」抽屉")
+                Human.sleep(900, 1300)
+                if (!isDrawerOpen(svc) && !(ForestNavigator.openOwnForest(ctx, svc).entered && openDrawer(svc))) break
+            }
 
             var madeProgressOnPage = true
             var pageGuard = 0
-            while (madeProgressOnPage && pageGuard < 8 && completed < MAX_BROWSE_TASKS_PER_RUN && ensureInDrawer(svc)) {
+            while (madeProgressOnPage && pageGuard < 8 && completed < maxRemaining && ensureInDrawer(svc)) {
                 madeProgressOnPage = false
                 pageGuard++
 
                 val candidates = findVisibleBrowseButtons(svc, screenW, screenH)
                 if (candidates.isEmpty()) break
 
+                // 若已配置 AI 视觉网关且开启，默认优先由 VLM 结合原图精准挑选安全任务（免受 OCR 错字干扰）
+                if (AiVisionAssistant.isEnabledAndReady(ctx)) {
+                    when (val outcome = AiVisionAssistant.pickDailyRewardTask(
+                        ctx = ctx,
+                        svc = svc,
+                        buttons = candidates.map { it.label to it.bounds },
+                        attemptedKeys = attemptedKeys
+                    )) {
+                        is AiVisionAssistant.RewardPickOutcome.NoneOnPage -> break
+                        is AiVisionAssistant.RewardPickOutcome.Picked -> {
+                            val pick = outcome.pick
+                            val cand = candidates.getOrNull(pick.id - 1)
+                            val title = pick.title.ifBlank { cand?.label.orEmpty() }
+                            val taskKey = DailyRewardsPolicy.normalizeTaskKey(title)
+                            if (cand != null && taskKey.isNotEmpty() &&
+                                attemptedKeys.none { DailyRewardsPolicy.isSimilarTaskKey(it, taskKey) }
+                            ) {
+                                attemptedKeys += taskKey
+                                val ok = executeSingleBrowseTask(
+                                    ctx = ctx,
+                                    svc = svc,
+                                    cand = cand,
+                                    title = title,
+                                    taskKey = taskKey,
+                                    screenW = screenW,
+                                    screenH = screenH,
+                                    aiOverride = pick
+                                )
+                                if (ok) completed++
+                                madeProgressOnPage = true
+                                continue
+                            }
+                        }
+                        AiVisionAssistant.RewardPickOutcome.Unavailable -> Unit // 无缝降级至本地 OCR 规则
+                    }
+                }
+
                 val titleItems = scanLeftCardTitles(svc, screenW, screenH)
                 for (cand in candidates) {
                     val matchedTitle = matchTitleForButton(cand.bounds, titleItems)
                     val taskKey = DailyRewardsPolicy.normalizeTaskKey(matchedTitle)
-                    if (taskKey.isEmpty() || taskKey in attemptedKeys) continue
+                    if (taskKey.isEmpty() || attemptedKeys.any { DailyRewardsPolicy.isSimilarTaskKey(it, taskKey) }) continue
 
                     if (!DailyRewardsPolicy.isSafeBrowseTask(matchedTitle, cand.label)) {
                         AppLog.i("日常领奖励: 跳过非安全/不支持任务 [$matchedTitle] (${cand.label})")
@@ -406,13 +543,14 @@ object DailyRewardsPlugin {
                     val ok = executeSingleBrowseTask(ctx, svc, cand, matchedTitle, taskKey, screenW, screenH)
                     if (ok) {
                         completed++
-                        madeProgressOnPage = true
                     }
+                    // 无论单条任务成功或失败（已写入 attemptedKeys 防重），均重扫当前屏继续处理同屏剩余任务
+                    madeProgressOnPage = true
                     break // 返回抽屉后重新扫描坐标，避免列表重排导致坐标错位
                 }
             }
 
-            if (completed >= MAX_BROWSE_TASKS_PER_RUN || isAtDrawerBottom(svc, screenH)) break
+            if (completed >= maxRemaining || isAtDrawerBottom(svc, screenH)) break
             if (page < 4 && ensureInDrawer(svc)) {
                 Human.swipe(svc, screenW * 0.5f, screenH * 0.78f, screenW * 0.5f, screenH * 0.34f, 280, 420)
                 Human.sleep(750, 1050)
@@ -428,14 +566,18 @@ object DailyRewardsPlugin {
         title: String,
         taskKey: String,
         screenW: Int,
-        screenH: Int
+        screenH: Int,
+        aiOverride: com.antforest.auto.ai.AiVisionPolicy.RewardTaskPick? = null
     ): Boolean {
-        val allowExternal = DailyRewardsPolicy.isAllowedExternalAppTask(title)
-        val isMiniGame = DailyRewardsPolicy.isMiniGameTask(title)
-        val dwellSec = DailyRewardsPolicy.parseDwellSeconds(title)
+        val allowExternal = aiOverride?.isExternal ?: DailyRewardsPolicy.isAllowedExternalAppTask(title)
+        val isMiniGame = aiOverride?.isMiniGame ?: DailyRewardsPolicy.isMiniGameTask(title)
+        val isTreasureBrowse = aiOverride?.isTreasure ?: DailyRewardsPolicy.isTreasureBrowseTask(title)
+        val quietDwell = isMiniGame || isTreasureBrowse
+        val dwellSec = aiOverride?.dwellSeconds ?: DailyRewardsPolicy.parseDwellSeconds(title)
         val tag = when {
             allowExternal -> "外跳任务(淘宝/闲鱼)"
             isMiniGame -> "玩一玩小游戏"
+            isTreasureBrowse -> "森林寻宝进页任务"
             else -> "浏览任务"
         }
         AppLog.i("日常领奖励: 执行$tag [$title] (${cand.label})，预计停留 ${dwellSec}s")
@@ -444,7 +586,9 @@ object DailyRewardsPlugin {
 
         // 处理 MIUI 安全中心外跳确认框：淘宝/闲鱼任务点击「允许」放行，其它任务按返回拦截并拉黑
         if (svc.activePackage() == MIUI_SECURITY_PKG) {
-            if (allowExternal) {
+            val miuiAllowed = allowExternal ||
+                DailyRewardsPolicy.isAllowedMiuiJumpPrompt(svc.collectTexts(MIUI_SECURITY_PKG))
+            if (miuiAllowed) {
                 val allowed = allowMiuiJumpPrompt(svc)
                 AppLog.i("日常领奖励: [$title] 检测到 MIUI 外跳确认框，点击允许=$allowed")
                 if (!allowed) {
@@ -463,10 +607,10 @@ object DailyRewardsPlugin {
             }
         }
 
-        // 若已经跳出支付宝：仅淘宝/闲鱼外跳任务允许停留，其它任务拉黑并返回
+        // 若已经跳出支付宝：淘宝/闲鱼任务（含实际跳入淘宝/闲鱼包名）允许停留，其它外部应用拉黑并返回
         val activePkg = svc.activePackage()
         if (activePkg != AlipayPage.PKG) {
-            if (!allowExternal) {
+            if (!allowExternal && !DailyRewardsPolicy.isAllowedExternalPackage(activePkg)) {
                 AppLog.w("日常领奖励: 任务 [$title] 跳出支付宝 ($activePkg)，拉黑今日并恢复")
                 DailyStateStore.markRewardTaskFailed(ctx, taskKey)
                 ForestNavigator.openOwnForest(ctx, svc)
@@ -486,38 +630,55 @@ object DailyRewardsPlugin {
         // 停留 dwellSec 秒：浏览/外跳任务轻滑保持活跃，小游戏安静挂机避免误触
         val endAt = System.currentTimeMillis() + dwellSec * 1000L
         var swipes = 0
+        var loggedExternalJump = activePkg != AlipayPage.PKG
         while (System.currentTimeMillis() < endAt) {
-            if (svc.activePackage() == MIUI_SECURITY_PKG) {
-                if (allowExternal) {
+            val curPkg = svc.activePackage()
+            if (curPkg == MIUI_SECURITY_PKG) {
+                val miuiAllowed = allowExternal ||
+                    DailyRewardsPolicy.isAllowedMiuiJumpPrompt(svc.collectTexts(MIUI_SECURITY_PKG))
+                if (miuiAllowed) {
                     allowMiuiJumpPrompt(svc)
                 } else {
+                    AppLog.w("日常领奖励: 任务 [$title] 停留期间触发未授权外跳确认框，拉黑今日")
                     dismissMiuiJumpPrompt(svc)
                     DailyStateStore.markRewardTaskFailed(ctx, taskKey)
                     recoverToDrawer(svc)
                     return false
                 }
-            }
-            if (!allowExternal && svc.activePackage() != AlipayPage.PKG) {
-                DailyStateStore.markRewardTaskFailed(ctx, taskKey)
-                ForestNavigator.openOwnForest(ctx, svc)
-                openDrawer(svc)
-                return false
+            } else if (curPkg != AlipayPage.PKG) {
+                if (!allowExternal && !DailyRewardsPolicy.isAllowedExternalPackage(curPkg)) {
+                    AppLog.w("日常领奖励: 任务 [$title] 停留期间跳出支付宝 ($curPkg)，拉黑今日并恢复")
+                    DailyStateStore.markRewardTaskFailed(ctx, taskKey)
+                    ForestNavigator.openOwnForest(ctx, svc)
+                    openDrawer(svc)
+                    return false
+                } else if (!loggedExternalJump) {
+                    loggedExternalJump = true
+                    AppLog.i("日常领奖励: [$title] 已跳转至允许的外部应用 ($curPkg)，继续停留领取")
+                }
             }
             val remain = endAt - System.currentTimeMillis()
-            if (!isMiniGame && swipes < 2 && remain > 3500L) {
+            if (!quietDwell && swipes < 2 && remain > 3500L) {
                 Human.swipe(svc, screenW * 0.5f, screenH * 0.70f, screenW * 0.5f, screenH * 0.42f, 260, 380)
                 swipes++
             }
             delay(minOf(3200L, remain.coerceAtLeast(300L)))
         }
 
-        // 停留结束，返回「领奖励」抽屉（外跳 App 直接通过蚂蚁森林 Scheme 切回最稳定）
+        // 停留结束，返回「领奖励」抽屉（小游戏优先点小程序右上角「关闭」，外跳 App 直接用蚂蚁森林 Scheme 切回）
         val jumpedOutside = svc.activePackage() != AlipayPage.PKG
-        val backOk = if (jumpedOutside) {
-            AppLog.i("日常领奖励: [$title] 停留结束，切回蚂蚁森林领奖励")
-            ForestNavigator.openOwnForest(ctx, svc).entered && openDrawer(svc)
-        } else {
-            recoverToDrawer(svc) || (ForestNavigator.openOwnForest(ctx, svc).entered && openDrawer(svc))
+        val backOk = when {
+            jumpedOutside -> {
+                AppLog.i("日常领奖励: [$title] 停留结束，切回蚂蚁森林领奖励")
+                ForestNavigator.openOwnForest(ctx, svc).entered && openDrawer(svc)
+            }
+            isMiniGame -> {
+                closeMiniProgramOverlayIfPresent(svc, screenW, screenH)
+                recoverToDrawer(svc) || (ForestNavigator.openOwnForest(ctx, svc).entered && openDrawer(svc))
+            }
+            else -> {
+                recoverToDrawer(svc) || (ForestNavigator.openOwnForest(ctx, svc).entered && openDrawer(svc))
+            }
         }
         if (!backOk) {
             AppLog.w("日常领奖励: 任务 [$title] 返回抽屉失败")
@@ -537,6 +698,7 @@ object DailyRewardsPlugin {
         }
         return nodes.mapNotNull { (n, r) ->
             if (r.left >= (screenW * 0.60f).toInt() &&
+                r.top >= (screenH * 0.21f).toInt() &&
                 DailyRewardsPolicy.isVisibleInViewport(r.left, r.top, r.right, r.bottom, screenW, screenH)
             ) {
                 ActionCandidate(n.text?.toString()?.trim().orEmpty(), r)
@@ -554,7 +716,7 @@ object DailyRewardsPlugin {
         return try {
             val roi = Rect(
                 (bmp.width * 0.16f).toInt(),
-                (bmp.height * 0.40f).toInt(),
+                (bmp.height * 0.20f).toInt(),
                 (bmp.width * 0.72f).toInt(),
                 bmp.height - 60
             )
@@ -629,7 +791,7 @@ object DailyRewardsPlugin {
         }
     }
 
-    private suspend fun scrollDrawerToTop(svc: AutoService, screenW: Int, screenH: Int) {
+    internal suspend fun scrollDrawerToTop(svc: AutoService, screenW: Int, screenH: Int) {
         repeat(3) {
             if (!isDrawerOpen(svc)) return
             val hasTop = svc.findNode(AlipayPage.PKG) { n ->
@@ -670,9 +832,16 @@ object DailyRewardsPlugin {
                 dismissMiuiJumpPrompt(svc)
                 if (svc.activePackage() != AlipayPage.PKG) return false
             }
+            if (DailyRewardsPolicy.isLotteryOverlayOpen(svc.collectTexts(AlipayPage.PKG))) {
+                svc.back()
+                Human.sleep(1000, 1400)
+                if (isDrawerOpen(svc)) return true
+                return@repeat
+            }
             val title = ForestNavigator.readPageTitle(svc)
             if (AlipayPage.isOwnForestTitle(title) && !isDrawerOpen(svc)) {
-                return openDrawer(svc)
+                if (openDrawer(svc)) return true
+                // 标题仍为「蚂蚁森林」但首页未找到「领奖励」，可能被背包等二级弹窗遮挡，按返回关闭后再试
             }
             svc.back()
             Human.sleep(1000, 1400)
@@ -704,7 +873,7 @@ object DailyRewardsPlugin {
         return true
     }
 
-    private suspend fun closeDrawer(svc: AutoService) {
+    internal suspend fun closeDrawer(svc: AutoService) {
         if (!isDrawerOpen(svc)) return
         val closeBtn = svc.findNode(AlipayPage.PKG) { n ->
             n.contentDescription?.toString()?.contains("关闭奖励弹窗") == true
@@ -716,5 +885,38 @@ object DailyRewardsPlugin {
             svc.back()
             Human.sleep(600, 900)
         }
+    }
+
+    /** 支付宝小程序/小游戏常拦截系统返回或退到桌面，优先点击右上角「更多」旁的「关闭」胶囊回到森林。 */
+    private suspend fun closeMiniProgramOverlayIfPresent(svc: AutoService, screenW: Int, screenH: Int): Boolean {
+        if (svc.activePackage() != AlipayPage.PKG || isDrawerOpen(svc)) return false
+        val closeNode = svc.findNode(AlipayPage.PKG) { n ->
+            if (!n.isVisibleToUser) return@findNode false
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val text = n.text?.toString()?.trim().orEmpty()
+            desc == "关闭" || text == "关闭"
+        } ?: return false
+        val r = closeNode.second
+        val inTopRightCapsule = r.centerX() > (screenW * 0.85f).toInt() &&
+            r.centerY() < (screenH * 0.14f).toInt() &&
+            r.width() in 20..(screenW * 0.18f).toInt() &&
+            r.height() in 20..(screenW * 0.18f).toInt()
+        if (!inTopRightCapsule) return false
+
+        val hasMoreNeighbor = svc.findNode(AlipayPage.PKG) { n ->
+            if (!n.isVisibleToUser) return@findNode false
+            val desc = n.contentDescription?.toString()?.trim().orEmpty()
+            val text = n.text?.toString()?.trim().orEmpty()
+            desc == "更多" || text == "更多"
+        }?.second?.let { mr ->
+            mr.centerX() in (r.centerX() - screenW / 4) until r.centerX() &&
+                abs(mr.centerY() - r.centerY()) < screenW / 24
+        } == true
+        if (!hasMoreNeighbor) return false
+
+        AppLog.i("日常领奖励: 点击小程序右上角「关闭」退出小游戏 @ ${r.toShortString()}")
+        Human.tapRect(svc, r)
+        Human.sleep(1100, 1500)
+        return true
     }
 }

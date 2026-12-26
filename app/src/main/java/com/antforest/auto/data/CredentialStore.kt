@@ -16,6 +16,7 @@ object CredentialStore {
     private const val ALIAS = "antforest_cred_key"
     private const val PREF_NAME = "cred"
     private const val KEY_PWD = "pwd"
+    private const val KEY_AI_API_KEY = "ai_api_key"
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
@@ -33,17 +34,15 @@ object CredentialStore {
         return gen.generateKey()
     }
 
-    fun hasPassword(ctx: Context): Boolean = sp(ctx).contains(KEY_PWD)
-
-    fun savePassword(ctx: Context, plain: String) {
+    private fun saveSecret(ctx: Context, prefKey: String, plain: String) {
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val ct = c.doFinal(plain.toByteArray(Charsets.UTF_8))
         val blob = c.iv + ct
-        sp(ctx).edit { putString(KEY_PWD, Base64.encodeToString(blob, Base64.NO_WRAP)) }
+        sp(ctx).edit { putString(prefKey, Base64.encodeToString(blob, Base64.NO_WRAP)) }
     }
 
-    fun loadPassword(ctx: Context): String? {
-        val b64 = sp(ctx).getString(KEY_PWD, null) ?: return null
+    private fun loadSecret(ctx: Context, prefKey: String): String? {
+        val b64 = sp(ctx).getString(prefKey, null) ?: return null
         return runCatching {
             val blob = Base64.decode(b64, Base64.NO_WRAP)
             val iv = blob.copyOfRange(0, 12)
@@ -53,5 +52,13 @@ object CredentialStore {
         }.getOrNull()
     }
 
+    fun hasPassword(ctx: Context): Boolean = sp(ctx).contains(KEY_PWD)
+    fun savePassword(ctx: Context, plain: String) = saveSecret(ctx, KEY_PWD, plain)
+    fun loadPassword(ctx: Context): String? = loadSecret(ctx, KEY_PWD)
     fun clear(ctx: Context) = sp(ctx).edit { remove(KEY_PWD) }
+
+    fun hasAiApiKey(ctx: Context): Boolean = sp(ctx).contains(KEY_AI_API_KEY)
+    fun saveAiApiKey(ctx: Context, plain: String) = saveSecret(ctx, KEY_AI_API_KEY, plain)
+    fun loadAiApiKey(ctx: Context): String? = loadSecret(ctx, KEY_AI_API_KEY)
+    fun clearAiApiKey(ctx: Context) = sp(ctx).edit { remove(KEY_AI_API_KEY) }
 }

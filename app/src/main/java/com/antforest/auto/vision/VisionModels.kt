@@ -29,6 +29,62 @@ data class OcrItem(val text: String, val bounds: Rect) {
     )
 }
 
+/**
+ * 精确子串框定位：当 ML Kit 将同一行多个图标文字合并为一个 Line（例如「乐园 背包 领奖励」），
+ * 优先按符号/词元列表拼接并集框，兜底按字符位置比例切分，避免点偏到左侧相邻图标。
+ */
+object OcrSubBoxLocator {
+    fun locateKeyword(
+        lineText: String,
+        lineBounds: BoxBounds,
+        parts: List<OcrTextBox>,
+        keyword: String
+    ): BoxBounds? {
+        if (keyword.isEmpty() || !lineText.contains(keyword)) return null
+        val trimmed = lineText.trim()
+        if (trimmed == keyword) return lineBounds
+
+        val target = keyword.filterNot(Char::isWhitespace)
+        if (parts.isNotEmpty() && target.isNotEmpty()) {
+            for (start in parts.indices) {
+                val sb = StringBuilder()
+                var left = Int.MAX_VALUE
+                var top = Int.MAX_VALUE
+                var right = Int.MIN_VALUE
+                var bottom = Int.MIN_VALUE
+                for (end in start until parts.size) {
+                    val piece = parts[end].text.filterNot(Char::isWhitespace)
+                    if (piece.isEmpty()) continue
+                    sb.append(piece)
+                    val b = parts[end].bounds
+                    if (b.left < left) left = b.left
+                    if (b.top < top) top = b.top
+                    if (b.right > right) right = b.right
+                    if (b.bottom > bottom) bottom = b.bottom
+                    val current = sb.toString()
+                    if (current == target) {
+                        return BoxBounds(left, top, right, bottom)
+                    }
+                    if (!target.startsWith(current)) break
+                }
+            }
+        }
+
+        // 兜底：按字符索引占整行长度的比例切分水平范围
+        val idx = lineText.indexOf(keyword)
+        val totalLen = lineText.length.coerceAtLeast(1)
+        val width = lineBounds.width().coerceAtLeast(1)
+        val subLeft = lineBounds.left + (width * idx) / totalLen
+        val subRight = lineBounds.left + (width * (idx + keyword.length)) / totalLen
+        return BoxBounds(
+            left = subLeft.coerceIn(lineBounds.left, lineBounds.right),
+            top = lineBounds.top,
+            right = subRight.coerceIn(subLeft + 1, lineBounds.right.coerceAtLeast(subLeft + 1)),
+            bottom = lineBounds.bottom
+        )
+    }
+}
+
 data class EnergyBall(val x: Float, val y: Float, val radius: Float, val label: String = "")
 
 /**

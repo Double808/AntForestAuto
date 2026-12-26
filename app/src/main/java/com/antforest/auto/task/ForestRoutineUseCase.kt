@@ -36,7 +36,14 @@ object ForestRoutineUseCase {
             AppLog.e("无障碍服务未连接，终止")
             return false
         }
-        val wl = DeviceCtl.acquireScreen(ctx, if (spec.runM3) 11 * 60_000L else 5 * 60_000L)
+        val aiReady = Config.isAiReady(ctx)
+        val wlMs = when {
+            spec.runM3 && aiReady -> 20 * 60_000L
+            spec.runM3 -> 11 * 60_000L
+            aiReady -> 10 * 60_000L
+            else -> 5 * 60_000L
+        }
+        val wl = DeviceCtl.acquireScreen(ctx, wlMs)
         val dumpOnFail: suspend (String) -> Unit = { tag -> DiagnosticDumper.dumpCurrent(ctx, tag) }
         try {
             delay(500)

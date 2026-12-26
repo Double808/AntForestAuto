@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
 import com.antforest.auto.AutoService
+import com.antforest.auto.ai.AiVisionAssistant
+import com.antforest.auto.ai.AiVisionPolicy
 import com.antforest.auto.alipay.AlipayPage
 import com.antforest.auto.alipay.ForestNavigator
 import com.antforest.auto.core.AppLog
@@ -28,6 +30,7 @@ object PatrolPlugin {
 
     private const val MIUI_SECURITY_PKG = "com.miui.securitycenter"
     private const val MAX_MORE_STEPS_JUMPS = 4
+    private const val MAX_STEP_REDEEM_ATTEMPTS = 2
     private val miuiAllowLabels = setOf("允许", "始终允许", "打开", "继续打开", "确认")
     private val fallbackPopupKws = setOf(
         "暂存道具", "放弃道具", "跳过", "开心收下", "收下拼图",
@@ -52,19 +55,32 @@ object PatrolPlugin {
         var rolls = 0
         var unknownDialogStreak = 0
         var moreStepsJumps = 0
+        var stepRedeemAttempts = 0
         var claimedExtraSteps = 0
-        var checkedMoreStepsAtZero = false
+        var moreStepsExhausted = false
+        val triedMoreStepsKeys = HashSet<String>()
 
-        for (step in 1..60) {
+        for (step in 1..90) {
             if (svc.activePackage() != AlipayPage.PKG) break
 
             // 1) 优先处理覆盖在地图上的 AlertDialog（底层 GO 节点在弹窗出现时仍会报告 isVisibleToUser=true）
             val dialog = readTopAlertDialog(svc)
             if (dialog != null) {
+                val isMoreSteps = PatrolDecisionEngine.isMoreStepsDialog(dialog.texts)
+                val skipIndices = if (isMoreSteps) {
+                    dialog.buttons.mapIndexedNotNull { idx, b ->
+                        val rowKey = "row@${b.bounds.top / 70}"
+                        val exactKey = "${b.label.trim()}@${b.bounds.top / 60}"
+                        if (rowKey in triedMoreStepsKeys || exactKey in triedMoreStepsKeys) idx else null
+                    }.toSet()
+                } else emptySet()
+
                 val decision = PatrolDecisionEngine.decideDialog(
-                    dialog.texts,
-                    dialog.buttons.mapIndexed { idx, b -> PatrolButton(b.label, idx) },
-                    allowMoreStepsJump = moreStepsJumps < MAX_MORE_STEPS_JUMPS
+                    texts = dialog.texts,
+                    buttons = dialog.buttons.mapIndexed { idx, b -> PatrolButton(b.label, idx) },
+                    allowMoreStepsJump = moreStepsJumps < MAX_MORE_STEPS_JUMPS,
+                    allowStepRedeem = stepRedeemAttempts < MAX_STEP_REDEEM_ATTEMPTS,
+                    skipButtonIndices = skipIndices
                 )
                 when (decision) {
                     is PatrolDialogDecision.Exhausted -> {
@@ -73,11 +89,20 @@ object PatrolPlugin {
                             Human.sleep(700, 1100)
                         }
                         if (claimedExtraSteps > 0) {
-                            AppLog.i("保护地巡护: 关闭更多步数弹窗，继续消耗已领取的 $claimedExtraSteps 次新步数")
+                            AppLog.i("保护地巡护: 关闭弹窗，继续消耗已领取/兑换的 $claimedExtraSteps 次新步数")
                             claimedExtraSteps = 0
+                            progress.reset()
                             continue
                         }
-                        AppLog.i("保护地巡护: 步数已用完 (弹窗确认, 共掷 $rolls 次, 跳转领步数 $moreStepsJumps 次)")
+                        if (!isMoreSteps && !moreStepsExhausted) {
+                            AppLog.i("保护地巡护: 弹窗提示步数归零，打开「更多步数」检查步数兑换与额外任务")
+                            if (openMoreStepsDialog(svc)) {
+                                continue
+                            }
+                            moreStepsExhausted = true
+                        }
+                        moreStepsExhausted = true
+                        AppLog.i("保护地巡护: 步数已用完 (弹窗确认, 共掷 $rolls 次, 步数兑换尝试 $stepRedeemAttempts 次, 跳转领步数 $moreStepsJumps 次)")
                         DailyStateStore.markPatrol(ctx)
                         break
                     }
@@ -85,6 +110,7 @@ object PatrolPlugin {
                         unknownDialogStreak = 0
                         moreStepsJumps++
                         val btn = dialog.buttons[decision.buttonIndex]
+                        triedMoreStepsKeys += "row@${btn.bounds.top / 70}"
                         AppLog.i("保护地巡护: 更多步数跳转任务 [${decision.label}] (第 $moreStepsJumps/$MAX_MORE_STEPS_JUMPS 次)")
                         val returned = executeMoreStepsJump(ctx, svc, btn.bounds)
                         if (!returned) {
@@ -103,25 +129,83 @@ object PatrolPlugin {
                         }
                         if (!Human.tapRect(svc, btn.bounds)) break
                         rolls++
-                        Human.sleep(3200, 4000)
+                        waitAfterRoll(svc)
                         continue
                     }
                     is PatrolDialogDecision.ClickAction -> {
                         unknownDialogStreak = 0
                         val btn = dialog.buttons[decision.buttonIndex]
+                        val btnKey = "${btn.label.trim()}@${btn.bounds.top / 60}"
                         if (decision.reason.startsWith("领取步数:")) {
                             claimedExtraSteps++
+                            progress.reset()
+                        } else if (decision.reason.startsWith("兑换步数:")) {
+                            stepRedeemAttempts++
+                            triedMoreStepsKeys += btnKey
+                            AppLog.i("保护地巡护: 尝试步数兑换 [${decision.reason}] (第 $stepRedeemAttempts/$MAX_STEP_REDEEM_ATTEMPTS 次)")
+                            if (!Human.tapRect(svc, btn.bounds)) break
+                            Human.sleep(1800, 2400)
+                            if (svc.activePackage() == AlipayPage.PKG &&
+                                readTopAlertDialog(svc) == null && findGoButton(svc) == null
+                            ) {
+                                // 若「去兑换」跳到了运动/步数同步二级页，停留片刻后返回保护地
+                                AppLog.i("保护地巡护: 步数兑换进入二级页，等待后返回保护地")
+                                Human.sleep(2200, 2800)
+                                repeat(2) {
+                                    if (readTopAlertDialog(svc) != null || findGoButton(svc) != null) return@repeat
+                                    svc.back()
+                                    Human.sleep(1100, 1500)
+                                }
+                            }
+                            claimedExtraSteps++
+                            progress.reset()
+                            continue
                         }
                         AppLog.i("保护地巡护: 处理弹窗 [${decision.reason}]")
                         Human.tapRect(svc, btn.bounds)
                         if (decision.reason == "追寻踪迹" || decision.reason == "跳过") {
                             Human.sleep(2200, 3000)
+                        } else if (decision.reason == "继续巡护") {
+                            Human.sleep(1800, 2500)
                         } else {
                             Human.sleep(1300, 1900)
                         }
                         continue
                     }
                     null -> {
+                        val aiDecision = if (dialog.buttons.isNotEmpty()) {
+                            AiVisionAssistant.decidePatrolDialog(
+                                ctx = ctx,
+                                svc = svc,
+                                dialogTexts = dialog.texts,
+                                buttons = dialog.buttons.map { it.label to it.bounds }
+                            )
+                        } else null
+                        when (aiDecision) {
+                            is AiVisionPolicy.ActionDecision.Tap -> {
+                                unknownDialogStreak = 0
+                                val targetBtn = dialog.buttons.getOrNull(aiDecision.id - 1)
+                                if (targetBtn != null) {
+                                    AppLog.i("保护地巡护: AI 决策点击弹窗 [${targetBtn.label}] (${aiDecision.reason})")
+                                    Human.tapRect(svc, targetBtn.bounds)
+                                    Human.sleep(1500, 2100)
+                                    continue
+                                }
+                            }
+                            is AiVisionPolicy.ActionDecision.Back -> {
+                                unknownDialogStreak = 0
+                                AppLog.i("保护地巡护: AI 决策按返回关闭弹窗 (${aiDecision.reason})")
+                                svc.back()
+                                Human.sleep(1100, 1500)
+                                continue
+                            }
+                            is AiVisionPolicy.ActionDecision.Done -> {
+                                AppLog.i("保护地巡护: AI 确认步数已用完 (${aiDecision.reason})")
+                                DailyStateStore.markPatrol(ctx)
+                                break
+                            }
+                            else -> Unit
+                        }
                         unknownDialogStreak++
                         AppLog.w(
                             "保护地巡护: 未识别 AlertDialog ($unknownDialogStreak/3) " +
@@ -166,7 +250,12 @@ object PatrolPlugin {
                     Rect(w / 4, h * 70 / 100, w * 78 / 100, h * 84 / 100)
                 }
                 val badgeItems = Vision.ocr(bmp, roi)
-                if (go == null || GameLabels.steps(badgeItems.map { it.text }) == null) {
+                val parsedBadge = if (go != null) {
+                    GameLabels.badgeSteps(badgeItems.map { it.text })
+                } else {
+                    GameLabels.steps(badgeItems.map { it.text })
+                }
+                if (go == null || parsedBadge == null) {
                     val lower = Vision.ocr(bmp, Rect(0, h * 50 / 100, w, h * 92 / 100))
                     for (kw in ocrOverlayKws) {
                         val hit = lower.firstOrNull { it.text.trim() == kw }
@@ -189,7 +278,14 @@ object PatrolPlugin {
             val target = go ?: items.firstOrNull {
                 it.text.trimEnd('!', '！').equals("Go", ignoreCase = true)
             }?.bounds
-            val stepsLeft = GameLabels.steps(items.map { it.text })
+            val parsedSteps = if (go != null) {
+                GameLabels.badgeSteps(items.map { it.text })
+            } else {
+                GameLabels.steps(items.map { it.text })
+            }
+            val stepsLeft = parsedSteps ?: if (go != null) {
+                AiVisionAssistant.readPatrolStepsBadge(ctx, svc, go)
+            } else null
             if (stepsLeft == null) {
                 AppLog.i("保护地巡护: 剩余步数=? Go按钮=${target != null} ocr=${items.map { it.text }}")
             } else {
@@ -197,14 +293,14 @@ object PatrolPlugin {
             }
             if (target == null || svc.activePackage() != AlipayPage.PKG) break
             if (stepsLeft == 0) {
-                if (!checkedMoreStepsAtZero && moreStepsJumps < MAX_MORE_STEPS_JUMPS) {
-                    checkedMoreStepsAtZero = true
-                    AppLog.i("保护地巡护: 剩余步数为 0，点击 GO 触发「更多巡护步数」弹窗检查可领任务")
-                    if (!Human.tapRect(svc, target)) break
-                    Human.sleep(1600, 2200)
-                    continue
+                if (!moreStepsExhausted) {
+                    AppLog.i("保护地巡护: 剩余步数为 0，打开「更多步数」检查步数兑换与可领任务")
+                    if (openMoreStepsDialog(svc, fallbackGo = target)) {
+                        continue
+                    }
+                    moreStepsExhausted = true
                 }
-                AppLog.i("保护地巡护: 步数已用完 (共掷 $rolls 次, 跳转领步数 $moreStepsJumps 次)")
+                AppLog.i("保护地巡护: 步数已用完 (共掷 $rolls 次, 步数兑换尝试 $stepRedeemAttempts 次, 跳转领步数 $moreStepsJumps 次)")
                 DailyStateStore.markPatrol(ctx)
                 break
             }
@@ -214,9 +310,41 @@ object PatrolPlugin {
             }
             if (!Human.tapRect(svc, target)) break
             rolls++
-            Human.sleep(3200, 4000)
+            waitAfterRoll(svc)
+        }
+
+        // 离开保护地子页面回到森林首页，避免后续直接发 Scheme 时支付宝被弹回主首页
+        if (svc.activePackage() == AlipayPage.PKG && (findGoButton(svc) != null || findMoreStepsButton(svc) != null)) {
+            svc.back()
+            Human.sleep(800, 1100)
         }
         return rolls > 0
+    }
+
+    /** 掷骰子后等待行走动画完成：先等基础动画，再轮询事件弹窗出现，避免动画中途重复点 GO。 */
+    private suspend fun waitAfterRoll(svc: AutoService) {
+        Human.sleep(2200, 2600)
+        val deadline = System.currentTimeMillis() + 2600L
+        while (System.currentTimeMillis() < deadline) {
+            if (svc.activePackage() != AlipayPage.PKG) return
+            if (readTopAlertDialog(svc) != null) {
+                Human.sleep(350, 550)
+                return
+            }
+            delay(450)
+        }
+    }
+
+    /** 点击保护地右下角「更多步数」按钮（兜底点 GO）弹出「更多巡护步数」任务窗。 */
+    private suspend fun openMoreStepsDialog(svc: AutoService, fallbackGo: Rect? = null): Boolean {
+        val btn = findMoreStepsButton(svc) ?: fallbackGo ?: findGoButton(svc) ?: return false
+        if (!Human.tapRect(svc, btn)) return false
+        val deadline = System.currentTimeMillis() + 3500L
+        while (System.currentTimeMillis() < deadline) {
+            delay(450)
+            if (readTopAlertDialog(svc) != null) return true
+        }
+        return readTopAlertDialog(svc) != null
     }
 
     /** 执行「更多巡护步数」弹窗内的跳转任务：点击 → 放行淘宝/闲鱼外跳 → 停留 18s → 返回保护地。 */
@@ -301,6 +429,11 @@ object PatrolPlugin {
             it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == "GO"
         }?.second?.takeIf { it.width() > 30 && it.height() > 20 }
 
+    private fun findMoreStepsButton(svc: AutoService): Rect? =
+        svc.findNode(AlipayPage.PKG) {
+            it.isVisibleToUser && it.isClickable && it.contentDescription?.toString() == "更多步数"
+        }?.second?.takeIf { it.width() > 30 && it.height() > 20 }
+
     private fun readTopAlertDialog(svc: AutoService): DialogSnapshot? {
         val dialogNode = svc.findAllNodes(AlipayPage.PKG) {
             it.isVisibleToUser && it.className?.toString()?.endsWith("AlertDialog") == true
@@ -346,9 +479,9 @@ object PatrolPlugin {
             val w = bmp.width
             val h = bmp.height
             val roi = Rect(0, (h * 0.46f).toInt(), (w * 0.42f).toInt(), (h * 0.64f).toInt())
-            val hit = Vision.findOcr(Vision.ocr(bmp, roi), "保护地")
+            val hit = Vision.findOcrExact(bmp, roi, "保护地")
             if (hit != null) {
-                AppLog.i("保护地巡护: OCR 点击「保护地」@ ${hit.bounds.toShortString()}")
+                AppLog.i("保护地巡护: OCR 点击「保护地」(${hit.text}) @ ${hit.bounds.toShortString()}")
                 Human.tapRect(svc, hit.bounds)
                 true
             } else {

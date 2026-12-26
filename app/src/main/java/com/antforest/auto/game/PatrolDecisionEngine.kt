@@ -8,6 +8,7 @@ object PatrolDecisionEngine {
         "可得1次巡护机会", "更多巡护步数", "兑巡护机会", "今日巡护次数已用完", "已无巡护机会", "获取巡护机会", "获得巡护机会"
     )
     private val freeClaimLabels = setOf("领取", "立即领取", "去领取", "兑换", "立即兑换")
+    private val stepRedeemLabels = setOf("去兑换", "兑换步数")
     private val moreStepsJumpLabels = listOf("去完成", "去看看", "逛一逛", "去逛逛", "去浏览", "继续看", "去观看")
     private val patrolSafeActions = listOf(
         "暂不设置",
@@ -17,6 +18,9 @@ object PatrolDecisionEngine {
         "领取奖励", "立即领取", "领取", "收下",
         "我知道了", "知道了", "好的", "确定", "太棒了"
     )
+
+    fun isMoreStepsDialog(texts: List<String>): Boolean =
+        texts.any { t -> moreStepsHints.any { t.contains(it) } }
 
     data class PatrolButton(val label: String, val index: Int)
 
@@ -42,20 +46,34 @@ object PatrolDecisionEngine {
     fun decideDialog(
         texts: List<String>,
         buttons: List<PatrolButton>,
-        allowMoreStepsJump: Boolean = false
+        allowMoreStepsJump: Boolean = false,
+        allowStepRedeem: Boolean = true,
+        skipButtonIndices: Set<Int> = emptySet()
     ): PatrolDialogDecision? {
         val normButtons = buttons.map { it.copy(label = it.label.trim()) }.filter { it.label.isNotEmpty() }
         val closeBtn = normButtons.lastOrNull { it.label == "关闭" }
 
-        // 1) 「更多巡护步数」或无机会提示面板：优先领取免费步数；若允许跳转则尝试跳转任务领步数
-        if (texts.any { t -> moreStepsHints.any { t.contains(it) } }) {
-            val claim = normButtons.firstOrNull { it.label in freeClaimLabels }
+        // 1) 「更多巡护步数」或无机会提示面板：优先领取免费步数 → 步数兑换 → 跳转任务领步数
+        if (isMoreStepsDialog(texts)) {
+            val claim = normButtons.firstOrNull {
+                it.index !in skipButtonIndices && it.label in freeClaimLabels
+            }
             if (claim != null) {
                 return PatrolDialogDecision.ClickAction(claim.index, "领取步数:${claim.label}")
             }
+            if (allowStepRedeem) {
+                val redeem = normButtons.firstOrNull {
+                    it.index !in skipButtonIndices && it.label in stepRedeemLabels
+                }
+                if (redeem != null) {
+                    return PatrolDialogDecision.ClickAction(redeem.index, "兑换步数:${redeem.label}")
+                }
+            }
             if (allowMoreStepsJump) {
                 for (kw in moreStepsJumpLabels) {
-                    val jumpBtn = normButtons.firstOrNull { it.label == kw }
+                    val jumpBtn = normButtons.firstOrNull {
+                        it.index !in skipButtonIndices && it.label == kw
+                    }
                     if (jumpBtn != null) {
                         return PatrolDialogDecision.JumpForMoreSteps(jumpBtn.index, jumpBtn.label, closeBtn?.index)
                     }
@@ -64,12 +82,15 @@ object PatrolDecisionEngine {
             return PatrolDialogDecision.Exhausted(closeBtn?.index)
         }
 
-        // 2) 「继续巡护 ×N」按钮：N==0 说明步数已用完；N>0 可直接连点巡护
+        // 2) 「继续巡护 ×N」按钮：N==0 说明步数已用完；N>0 可直接连点巡护；无次数角标的纯「继续巡护」仅推进弹窗不计消耗
         val contBtn = normButtons.firstOrNull { it.label.startsWith("继续巡护") }
         if (contBtn != null) {
             val left = GameLabels.steps(listOf(contBtn.label))
             if (left == 0) {
                 return PatrolDialogDecision.Exhausted(closeBtn?.index)
+            }
+            if (left == null) {
+                return PatrolDialogDecision.ClickAction(contBtn.index, "继续巡护")
             }
             return PatrolDialogDecision.ContinuePatrol(contBtn.index, left)
         }
@@ -90,17 +111,22 @@ object PatrolDecisionEngine {
     }
 }
 
-/** OCR 偶尔漏读角标。只在确认步数减少时重置重试次数。 */
+/** OCR 偶尔漏读角标。步数变化（减少、领新步数增加、或首次确认读数）时重置重试计数。 */
 class PatrolProgress {
     private var last: Int? = null
     private var attempts = 0
+
+    fun reset() {
+        last = null
+        attempts = 0
+    }
 
     fun canRoll(steps: Int?): Boolean {
         if (steps == 0) return false
         if (steps != null) {
             val previous = last
-            if (previous == null || steps < previous) {
-                if (previous != null) attempts = 0
+            if (previous == null || steps != previous) {
+                attempts = 0
                 last = steps
             }
         }

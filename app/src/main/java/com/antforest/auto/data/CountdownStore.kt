@@ -75,6 +75,7 @@ object CountdownStore {
     fun clear(ctx: Context) {
         saveToDisk(ctx, emptyList())
         entries.value = emptyList()
+        Scheduler.cancel(ctx, TaskType.COUNTDOWN_SNIPE)
     }
 
     @Synchronized

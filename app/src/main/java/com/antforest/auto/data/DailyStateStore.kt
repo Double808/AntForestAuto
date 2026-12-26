@@ -12,6 +12,7 @@ data class DailySummary(
     val energyRainRounds: Int = 0,
     val whackMoleDone: Boolean = false,
     val patrolDone: Boolean = false,
+    val chancesDone: Boolean = false,
     val rewardsDone: Boolean = false,
     val failedRewardTasks: Set<String> = emptySet()
 )
@@ -39,6 +40,7 @@ object DailyStateStore {
             energyRainRounds = sp.getInt("rain_rounds", 0),
             whackMoleDone = sp.getBoolean("mole_done", false),
             patrolDone = sp.getBoolean("patrol_done", false),
+            chancesDone = sp.getBoolean("chances_done", false),
             rewardsDone = sp.getBoolean("rewards_done", false),
             failedRewardTasks = sp.getStringSet("failed_reward_tasks", emptySet()).orEmpty().toSet()
         )
@@ -50,6 +52,7 @@ object DailyStateStore {
 
     fun markWhackMole(ctx: Context) = update(ctx) { it.putBoolean("mole_done", true) }
     fun markPatrol(ctx: Context) = update(ctx) { it.putBoolean("patrol_done", true) }
+    fun markChances(ctx: Context) = update(ctx) { it.putBoolean("chances_done", true) }
     fun markRewards(ctx: Context) = update(ctx) { it.putBoolean("rewards_done", true) }
 
     fun markRewardTaskFailed(ctx: Context, taskKey: String) {

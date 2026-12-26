@@ -59,6 +59,61 @@ object Vision {
     fun findOcr(items: List<OcrItem>, vararg keywords: String): OcrItem? =
         items.firstOrNull { item -> keywords.any { kw -> item.text.contains(kw) } }
 
+    /**
+     * 精确关键词 OCR 定位：当多个相邻按钮文案被 ML Kit 合并在同一行时（如「乐园 背包 领奖励」），
+     * 通过字符/词元级边界框提取目标关键词的真实点击区域。
+     */
+    suspend fun findOcrExact(bitmap: Bitmap, crop: Rect? = null, vararg keywords: String): OcrItem? {
+        if (keywords.isEmpty()) return null
+        val ox = crop?.left ?: 0
+        val oy = crop?.top ?: 0
+        val target = if (crop != null) {
+            val safe = Rect(
+                crop.left.coerceIn(0, bitmap.width - 1),
+                crop.top.coerceIn(0, bitmap.height - 1),
+                crop.right.coerceIn(1, bitmap.width),
+                crop.bottom.coerceIn(1, bitmap.height)
+            )
+            if (safe.width() < 8 || safe.height() < 8) return null
+            Bitmap.createBitmap(bitmap, safe.left, safe.top, safe.width(), safe.height())
+        } else bitmap
+
+        return try {
+            val res = recognizer.process(InputImage.fromBitmap(target, 0)).await()
+            for (block in res.textBlocks) {
+                for (line in block.lines) {
+                    val lb = line.boundingBox ?: continue
+                    val lt = line.text.trim()
+                    if (lt.isEmpty()) continue
+                    val matchedKw = keywords.firstOrNull { lt.contains(it) } ?: continue
+                    val lineBox = BoxBounds(lb.left + ox, lb.top + oy, lb.right + ox, lb.bottom + oy)
+                    val parts = line.elements.flatMap { el ->
+                        val syms = el.symbols.mapNotNull { sym ->
+                            val sb = sym.boundingBox ?: return@mapNotNull null
+                            OcrTextBox(sym.text, BoxBounds(sb.left + ox, sb.top + oy, sb.right + ox, sb.bottom + oy))
+                        }
+                        if (syms.isNotEmpty()) {
+                            syms
+                        } else {
+                            val eb = el.boundingBox
+                            if (eb != null) {
+                                listOf(OcrTextBox(el.text, BoxBounds(eb.left + ox, eb.top + oy, eb.right + ox, eb.bottom + oy)))
+                            } else emptyList()
+                        }
+                    }
+                    val sub = OcrSubBoxLocator.locateKeyword(lt, lineBox, parts, matchedKw) ?: lineBox
+                    return OcrItem(lt, Rect(sub.left, sub.top, sub.right, sub.bottom))
+                }
+            }
+            null
+        } catch (t: Throwable) {
+            AppLog.e("OCR 精确识别异常", t)
+            null
+        } finally {
+            if (target !== bitmap) target.recycle()
+        }
+    }
+
     suspend fun findEnergyBalls(bitmap: Bitmap): List<EnergyBall> {
         val w = bitmap.width
         val h = bitmap.height

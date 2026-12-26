@@ -105,9 +105,9 @@ object EnergyRainPlugin {
         return try {
             val h = bmp.height
             val roi = Rect(0, (h * 0.55f).toInt(), bmp.width, (h * 0.96f).toInt())
-            val hit = Vision.findOcr(Vision.ocr(bmp, roi), "能量雨")
+            val hit = Vision.findOcrExact(bmp, roi, "能量雨")
             if (hit != null) {
-                AppLog.i("能量雨: OCR 点击入口 @ ${hit.bounds.toShortString()}")
+                AppLog.i("能量雨: OCR 点击入口 (${hit.text}) @ ${hit.bounds.toShortString()}")
                 svc.activePackage() == AlipayPage.PKG && Human.tapRect(svc, hit.bounds)
             } else false
         } finally {

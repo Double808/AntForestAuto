@@ -2,19 +2,16 @@ package com.antforest.auto.core
 
 import android.content.Context
 import android.util.Log
-import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 本地日志：logcat(tag=AntForest) + filesDir/logs/yyyyMMdd.log + 内存最近 300 行（供 UI 展示）。 */
+/** 本地诊断日志：logcat(tag=AntForest) + filesDir/logs/yyyyMMdd.log。 */
 object AppLog {
     const val TAG = "AntForest"
-    private const val MAX_MEMORY_LINES = 300
     internal const val MAX_LOG_DAYS = 7
 
-    val lines = MutableStateFlow<List<String>>(emptyList())
     private var dir: File? = null
     private val timeFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.CHINA)
     private val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.CHINA)
@@ -49,6 +46,5 @@ object AppLog {
             dir?.let { File(it, "${dayFmt.format(now)}.log").appendText(line + "\n") }
         } catch (_: Throwable) {
         }
-        lines.value = (lines.value + line).takeLast(MAX_MEMORY_LINES)
     }
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.antforest.auto"
         minSdk = 30          // AccessibilityService.takeScreenshot 需要 Android 11+
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.3.0-m3"
+        versionCode = 5
+        versionName = "0.5.0"
     }
 
     buildTypes {

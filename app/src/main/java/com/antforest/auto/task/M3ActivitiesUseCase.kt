@@ -9,6 +9,7 @@ import com.antforest.auto.core.Human
 import com.antforest.auto.data.Config
 import com.antforest.auto.data.DailyStateStore
 import com.antforest.auto.data.DailySummary
+import com.antforest.auto.game.plugins.ChanceTasks
 import com.antforest.auto.game.plugins.DailyRewardsPlugin
 import com.antforest.auto.game.plugins.EnergyRainPlugin
 import com.antforest.auto.game.plugins.PatrolPlugin
@@ -26,12 +27,14 @@ object M3ActivitiesUseCase {
         rainEnabled: Boolean,
         moleEnabled: Boolean,
         patrolEnabled: Boolean,
-        rewardsEnabled: Boolean
+        rewardsEnabled: Boolean,
+        chancesEnabled: Boolean = false
     ): Boolean =
         (rainEnabled && daily.energyRainRounds < 2) ||
             (moleEnabled && !daily.whackMoleDone) ||
             (patrolEnabled && !daily.patrolDone) ||
-            (rewardsEnabled && !daily.rewardsDone)
+            (rewardsEnabled && !daily.rewardsDone) ||
+            (chancesEnabled && !daily.chancesDone)
 
     fun hasPendingActivities(ctx: Context): Boolean =
         hasPendingActivities(
@@ -39,7 +42,8 @@ object M3ActivitiesUseCase {
             rainEnabled = Config.energyRainEnabled(ctx),
             moleEnabled = Config.whackMoleEnabled(ctx),
             patrolEnabled = Config.patrolEnabled(ctx),
-            rewardsEnabled = Config.dailyRewardsEnabled(ctx)
+            rewardsEnabled = Config.dailyRewardsEnabled(ctx),
+            chancesEnabled = Config.chancesEnabled(ctx)
         )
 
     suspend fun runStandalone(ctx: Context, target: TaskType, lockAfter: Boolean = true) {
@@ -47,7 +51,7 @@ object M3ActivitiesUseCase {
             AppLog.e("无障碍服务未连接，终止")
             return
         }
-        val wl = DeviceCtl.acquireScreen(ctx, 11 * 60_000L)
+        val wl = DeviceCtl.acquireScreen(ctx, if (Config.isAiReady(ctx)) 20 * 60_000L else 11 * 60_000L)
         try {
             delay(500)
             if (!DeviceCtl.ensureUnlocked(ctx, svc)) return
@@ -98,6 +102,15 @@ object M3ActivitiesUseCase {
         if (runPatrol) {
             if (ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered) {
                 PatrolPlugin.run(ctx, svc, force = target == TaskType.PATROL)
+            }
+        }
+        if (target == TaskType.EARN_CHANCES ||
+            (all && Config.chancesEnabled(ctx) && !DailyStateStore.read(ctx).chancesDone)
+        ) {
+            if (ChanceTasks.isOpen(svc) || DailyRewardsPlugin.isDrawerOpen(svc) ||
+                ForestNavigator.openOwnForest(ctx, svc, onFailureDump = dumpOnFail).entered
+            ) {
+                if (ChanceTasks.run(ctx, svc)) DailyStateStore.markChances(ctx)
             }
         }
         val runRewards = target == TaskType.DAILY_REWARDS ||

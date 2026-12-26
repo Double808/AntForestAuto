@@ -1,6 +1,8 @@
 package com.antforest.auto.task
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import com.antforest.auto.App
 import com.antforest.auto.KeepAliveService
 import com.antforest.auto.alipay.AuthGuard
@@ -22,7 +24,11 @@ import java.time.LocalTime
 object TaskRunner {
     private const val WATCHDOG_TIMEOUT_MS = 6 * 60_000L
     private const val WATCHDOG_M3_TIMEOUT_MS = 11 * 60_000L
+    private const val WATCHDOG_AI_TIMEOUT_MS = 10 * 60_000L
+    private const val WATCHDOG_AI_M3_TIMEOUT_MS = 20 * 60_000L
     private val mutex = Mutex()
+    private val running = MutableStateFlow(false)
+    val isRunning = running.asStateFlow()
     private var morningRetryCount = 0
 
     fun launch(ctx: Context, task: TaskType, source: String) =
@@ -39,15 +45,7 @@ object TaskRunner {
         val scheduledSnipe = taskType == TaskType.COUNTDOWN_SNIPE && source == "alarm"
         val scheduledMorning = taskType == TaskType.MORNING_COLLECT && source == "alarm"
 
-        if (scheduledSnipe) {
-            mutex.lock()
-            val cutoff = System.currentTimeMillis() + 25_000
-            if (!Config.snipeEnabled(ctx) || CountdownStore.entries.value.none { it.matureAtMillis <= cutoff }) {
-                mutex.unlock()
-                CountdownStore.scheduleNextSnipe(ctx)
-                return
-            }
-        } else if (scheduledMorning) {
+        if (scheduledSnipe || scheduledMorning) {
             mutex.lock()
         } else if (!mutex.tryLock()) {
             AppLog.w("任务 [$rawTask] 被忽略：已有任务在执行")
@@ -55,6 +53,21 @@ object TaskRunner {
             return
         }
 
+        try {
+            if (scheduledSnipe) {
+                val cutoff = System.currentTimeMillis() + 25_000
+                if (!Config.snipeEnabled(ctx) || CountdownStore.entries.value.none { it.matureAtMillis <= cutoff }) return
+            }
+            running.value = true
+            executeLocked(ctx, taskType, rawTask, source)
+        } finally {
+            running.value = false
+            mutex.unlock()
+            if (scheduledSnipe) CountdownStore.scheduleNextSnipe(ctx)
+        }
+    }
+
+    private suspend fun executeLocked(ctx: Context, taskType: TaskType?, rawTask: String, source: String) {
         val t0 = System.currentTimeMillis()
         KeepAliveService.start(ctx)
         AppLog.i("===== 任务开始 [$rawTask] 来源=$source =====")
@@ -64,10 +77,16 @@ object TaskRunner {
             TaskType.MORNING_COLLECT, TaskType.HOURLY_STEAL ->
                 ScheduleCalculator.shouldTriggerDailyActivities(taskType, LocalTime.now()) &&
                     M3ActivitiesUseCase.hasPendingActivities(ctx)
-            TaskType.M3_ALL, TaskType.DAILY_REWARDS -> true
+            TaskType.M3_ALL, TaskType.DAILY_REWARDS, TaskType.EARN_CHANCES -> true
             else -> false
         }
-        val watchdogMs = if (willRunM3) WATCHDOG_M3_TIMEOUT_MS else WATCHDOG_TIMEOUT_MS
+        val aiReady = Config.isAiReady(ctx)
+        val watchdogMs = when {
+            willRunM3 && aiReady -> WATCHDOG_AI_M3_TIMEOUT_MS
+            willRunM3 -> WATCHDOG_M3_TIMEOUT_MS
+            aiReady -> WATCHDOG_AI_TIMEOUT_MS
+            else -> WATCHDOG_TIMEOUT_MS
+        }
 
         try {
             withTimeout(watchdogMs) {
@@ -145,6 +164,7 @@ object TaskRunner {
                     TaskType.ENERGY_RAIN,
                     TaskType.WHACK_MOLE,
                     TaskType.PATROL,
+                    TaskType.EARN_CHANCES,
                     TaskType.DAILY_REWARDS,
                     TaskType.M3_ALL -> M3ActivitiesUseCase.runStandalone(ctx, taskType, lockAfter = true)
                     TaskType.M1_PROBE -> DiagnosticDumper.runM1Probe(ctx)
@@ -185,8 +205,6 @@ object TaskRunner {
             }
             if (taskType == TaskType.HOURLY_STEAL) Scheduler.scheduleNextHourlySteal(ctx)
             AppLog.i("===== 任务结束 [$rawTask] 耗时 ${System.currentTimeMillis() - t0}ms =====")
-            mutex.unlock()
-            if (scheduledSnipe) CountdownStore.scheduleNextSnipe(ctx)
         }
     }
 }

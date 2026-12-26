@@ -8,14 +8,14 @@ package com.antforest.auto.game
 object DailyRewardsPolicy {
 
     private val directClaimKeywords = listOf("立即领取", "领取奖励", "领取", "立即签到", "签到", "开心收下", "收下")
-    private val lotteryEntryLabels = setOf("去抽奖", "立即抽奖", "抽一抽", "去抽一抽")
     private val lotteryActionKeywords = listOf("立即抽奖", "抽一抽", "再抽一次", "开始抽奖", "免费抽奖")
-    private val lotteryOverlayAnchors = listOf("次必得", "森林寻宝", "赶紧点击抽奖吧")
+    private val lotteryOverlayAnchors = listOf("次必得", "一键连抽", "赶紧点击抽奖吧", "立即抽奖")
     private val jumpClaimKeywords = listOf("去领取")
     private val browseActionLabels = setOf("逛一逛", "去看看", "去浏览", "去完成", "去参与", "去逛逛", "继续看")
     private val blockedActionLabels = setOf("去下单", "去践行")
     private val drawerAnchorKeywords = listOf("关闭奖励弹窗", "我的活力值", "任务进度", "更多任务")
     private val popupDismissLabels = setOf("开心收下", "我知道了", "收下", "知道了", "好的")
+    private val lotteryResultDismissLabels = setOf("收下奖励", "立即收下", "开心收下", "收下", "我知道了", "知道了", "确定", "好的")
 
     /** 仅拦截明确下单/付款/金融/未安装外部 App 等不可自动完成的任务（不误杀“支付宝”字样）。 */
     private val blockedTitleKeywords = listOf(
@@ -26,8 +26,11 @@ object DailyRewardsPolicy {
         "闯关", "通过1关", "升级", "击杀", "招募", "小组件", "桌面", "践行", "地铁", "火车票", "etc"
     )
 
-    /** 允许外跳并停留后返回领取的已安装 App 关键词（淘宝 / 闲鱼）。 */
-    private val allowedExternalAppKeywords = listOf("淘宝", "闲鱼", "咸鱼")
+    /** 允许外跳并停留后返回领取的已安装 App 关键词（淘宝 / 闲鱼 / 神奇鱼塘）。 */
+    private val allowedExternalAppKeywords = listOf("淘宝", "闲鱼", "咸鱼", "鱼塘", "鱼搪")
+
+    /** 允许停留后返回领取的已安装外部应用包名（淘宝 / 闲鱼）。 */
+    private val allowedExternalPackages = setOf("com.taobao.taobao", "com.taobao.idlefish")
 
     /** 允许进入挂机停留后返回领取的小游戏关键词。 */
     private val miniGameKeywords = listOf("玩一玩", "小游戏")
@@ -53,7 +56,7 @@ object DailyRewardsPolicy {
     }
 
     /** 是否为抽屉内的抽奖入口按钮（如「去抽奖」）。 */
-    fun isLotteryEntryLabel(text: String): Boolean = text.trim() in lotteryEntryLabels
+    fun isLotteryEntryLabel(text: String): Boolean = text.trim() == "去抽奖"
 
     /** 是否为抽奖浮层内的“立即抽奖 / 抽一抽 / 再抽一次”动作按钮。 */
     fun isLotteryDrawButtonLabel(text: String): Boolean {
@@ -74,6 +77,9 @@ object DailyRewardsPolicy {
 
     /** 是否为领奖后的确认弹窗按钮。 */
     fun isPopupDismissLabel(text: String): Boolean = text.trim() in popupDismissLabels
+
+    /** 是否为抽奖结果弹窗的收下/关闭按钮。 */
+    fun isLotteryResultDismissLabel(text: String): Boolean = text.trim() in lotteryResultDismissLabels
 
     /** 控件树/OCR 文本是否确认“领奖励”抽屉已打开。 */
     fun isRewardsDrawerOpen(texts: List<String>): Boolean =
@@ -112,10 +118,23 @@ object DailyRewardsPolicy {
         return !isBlockedTaskTitle(title)
     }
 
-    /** 是否属于已安装且允许外跳（淘宝 / 闲鱼）的任务。 */
+    /** 是否为「去森林寻宝」这类只需进页停留退出即可领能量的任务（期间禁止滑动防误点转盘）。 */
+    fun isTreasureBrowseTask(title: String): Boolean =
+        !isBlockedTaskTitle(title) && title.contains("森林寻宝")
+
+    /** 是否属于已安装且允许外跳（淘宝 / 闲鱼 / 神奇鱼塘）的任务。 */
     fun isAllowedExternalAppTask(title: String): Boolean {
         val lower = title.trim().lowercase()
         return !isBlockedTaskTitle(title) && allowedExternalAppKeywords.any { it in lower }
+    }
+
+    /** 当前前台包名是否属于允许停留并自动返回的外部应用（淘宝 / 闲鱼）。 */
+    fun isAllowedExternalPackage(pkg: String?): Boolean = pkg in allowedExternalPackages
+
+    /** MIUI 外跳确认弹窗文案是否指向允许的外部应用（淘宝 / 闲鱼）。 */
+    fun isAllowedMiuiJumpPrompt(texts: List<String>): Boolean {
+        val joined = texts.joinToString("")
+        return joined.contains("淘宝") || joined.contains("闲鱼")
     }
 
     /** 是否属于「玩一玩」小游戏停留领取任务。 */
@@ -124,8 +143,9 @@ object DailyRewardsPolicy {
         return !isBlockedTaskTitle(title) && miniGameKeywords.any { it in lower }
     }
 
-    /** 从任务标题解析停留秒数（叠加 2 秒缓冲；玩一玩小游戏与外部 App 默认 18 秒更稳妥）。 */
+    /** 从任务标题解析停留秒数（叠加 2 秒缓冲；玩一玩小游戏与外部 App 默认 18 秒，森林寻宝进页退出 6 秒即可）。 */
     fun parseDwellSeconds(title: String): Int {
+        if (isTreasureBrowseTask(title)) return 6
         val m = dwellSecondsRegex.find(title)
         val parsed = m?.groupValues?.getOrNull(1)?.toIntOrNull()
         if (parsed != null) return (parsed + 2).coerceIn(6, 32)
@@ -150,4 +170,38 @@ object DailyRewardsPolicy {
     /** 归一化任务标题作为当日去重/失败黑名单键。 */
     fun normalizeTaskKey(title: String): String =
         title.trim().replace(Regex("\\s+"), "").take(24)
+
+    /**
+     * 判断两个任务键是否属于同一条任务（抵抗 OCR 偶发单字误识，如「逛一逛菜乌裹酱」vs「逛一逛菜鸟裹酱」）。
+     */
+    fun isSimilarTaskKey(a: String, b: String): Boolean {
+        val ca = stripNoiseForMatch(a)
+        val cb = stripNoiseForMatch(b)
+        if (ca.isEmpty() || cb.isEmpty()) return false
+        if (ca == cb) return true
+        val minLen = minOf(ca.length, cb.length)
+        val maxLen = maxOf(ca.length, cb.length)
+        if (minLen < 4 || maxLen - minLen > 2) return false
+        val lcs = longestCommonSubsequence(ca, cb)
+        return lcs * 100 >= maxLen * 70
+    }
+
+    private fun stripNoiseForMatch(raw: String): String =
+        raw.trim()
+            .trimStart { !it.isLetter() || it.isDigit() }
+            .filter { it.isLetterOrDigit() }
+            .lowercase()
+
+    private fun longestCommonSubsequence(a: String, b: String): Int {
+        val dp = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            var prev = 0
+            for (j in 1..b.length) {
+                val temp = dp[j]
+                dp[j] = if (a[i - 1] == b[j - 1]) prev + 1 else maxOf(dp[j], dp[j - 1])
+                prev = temp
+            }
+        }
+        return dp[b.length]
+    }
 }

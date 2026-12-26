@@ -3,6 +3,7 @@ package com.antforest.auto.alipay
 import android.content.Context
 import com.antforest.auto.AutoService
 import com.antforest.auto.WakeActivity
+import com.antforest.auto.ai.AiVisionAssistant
 import com.antforest.auto.core.AppLog
 import com.antforest.auto.core.Human
 import kotlinx.coroutines.delay
@@ -57,8 +58,12 @@ object ForestNavigator {
         var last: PageState? = null
         var texts: List<String> = emptyList()
         var splashRetried = false
+        var alipayOtherRetried = false
+        var homeIconTapped = false
+        var aiRecovered = false
+        var postAiSchemeRetried = false
 
-        while (System.currentTimeMillis() - tLaunch < 24_000L) {
+        while (System.currentTimeMillis() - tLaunch < 26_000L) {
             delay(800)
             val pkg = svc.activePackage()
             texts = svc.collectTexts(AlipayPage.PKG)
@@ -70,15 +75,47 @@ object ForestNavigator {
             if (state == PageState.FOREST || state == PageState.KICKED ||
                 state == PageState.LOGIN || state == PageState.VERIFY
             ) break
+            // 若 AI 恢复动作关闭小游戏后退回桌面，立即补发一次 Scheme 直达森林
+            if (aiRecovered && !postAiSchemeRetried && state == PageState.NOT_ALIPAY) {
+                postAiSchemeRetried = true
+                AppLog.i("AI 恢复后退回桌面，立即补发 Scheme 直达蚂蚁森林")
+                ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+                continue
+            }
+            val elapsed = System.currentTimeMillis() - tLaunch
             // 支付宝偶发卡在纯白启动页 (state=ALIPAY_OTHER, texts=0)，10s 后回桌面重发一次 Scheme 自愈
-            if (!splashRetried && state == PageState.ALIPAY_OTHER && texts.isEmpty() &&
-                System.currentTimeMillis() - tLaunch >= 10_000L
-            ) {
+            if (!splashRetried && state == PageState.ALIPAY_OTHER && texts.isEmpty() && elapsed >= 10_000L) {
                 splashRetried = true
                 AppLog.w("支付宝疑似卡在启动页 (texts=0)，回桌面重新直达蚂蚁森林")
                 svc.home()
                 delay(700)
                 ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+            } else if (!alipayOtherRetried && state == PageState.ALIPAY_OTHER && texts.isNotEmpty() && elapsed >= 6_000L) {
+                // 从子小程序（如保护地）发 Scheme 时支付宝可能先退回主首页，6s 未进森林则补发一次 Scheme
+                alipayOtherRetried = true
+                AppLog.w("停留在支付宝非森林页 (文字数=${texts.size})，补发一次 Scheme 直达蚂蚁森林")
+                ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+            } else if (!homeIconTapped && state == PageState.ALIPAY_OTHER && elapsed >= 14_000L) {
+                val entry = svc.findNode(AlipayPage.PKG) { n ->
+                    n.text?.toString()?.trim() == AlipayPage.OWN_FOREST_TITLE && n.isVisibleToUser
+                }
+                if (entry != null && entry.second.width() > 30 && entry.second.top > 300) {
+                    homeIconTapped = true
+                    AppLog.w("支付宝首页识别到「蚂蚁森林」入口，直接点击进入 @ ${entry.second.toShortString()}")
+                    Human.tapRect(svc, entry.second)
+                } else if (!aiRecovered && AiVisionAssistant.isEnabledAndReady(ctx)) {
+                    aiRecovered = true
+                    val decision = AiVisionAssistant.recoverScreen(ctx, svc, "关闭遮挡弹窗或点击入口，进入支付宝「蚂蚁森林」主页")
+                    if (decision != null) {
+                        delay(900)
+                        val afterState = AlipayPage.classify(svc.activePackage(), svc.collectTexts(AlipayPage.PKG))
+                        if (afterState != PageState.FOREST && !postAiSchemeRetried) {
+                            postAiSchemeRetried = true
+                            AppLog.i("AI 恢复动作后 (state=$afterState)，补发 Scheme 直达蚂蚁森林")
+                            ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+                        }
+                    }
+                }
             }
         }
 
@@ -89,11 +126,17 @@ object ForestNavigator {
                     if (!ok) return ForestOpenResult(false, emptyList())
                     ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
                     val t2 = System.currentTimeMillis()
+                    var reloginRetried = false
                     while (System.currentTimeMillis() - t2 < 18_000L) {
                         delay(800)
                         texts = svc.collectTexts(AlipayPage.PKG)
                         state = AlipayPage.classify(svc.activePackage(), texts)
                         if (state == PageState.FOREST || state == PageState.VERIFY) break
+                        if (!reloginRetried && state == PageState.ALIPAY_OTHER && System.currentTimeMillis() - t2 >= 7_000L) {
+                            reloginRetried = true
+                            AppLog.w("重登后仍停留在支付宝非森林页，补发一次 Scheme 直达蚂蚁森林")
+                            ctx.startActivity(WakeActivity.intent(ctx, AlipayPage.FOREST_SCHEME))
+                        }
                     }
                 }
                 AuthPolicy.Decision.SKIP_YIELD_TO_MAIN_PHONE -> {

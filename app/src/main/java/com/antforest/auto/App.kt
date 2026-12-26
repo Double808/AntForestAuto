@@ -3,6 +3,7 @@ package com.antforest.auto
 import android.app.ActivityManager
 import android.app.Application
 import com.antforest.auto.core.AppLog
+import com.antforest.auto.data.AiUsageStore
 import com.antforest.auto.data.CountdownStore
 import com.antforest.auto.data.DailyStateStore
 import com.antforest.auto.schedule.Scheduler
@@ -23,6 +24,7 @@ class App : Application() {
         AppLog.init(this)
         CountdownStore.init(this)
         DailyStateStore.init(this)
+        AiUsageStore.init(this)
         AppLog.i("App 进程启动 v${BuildConfig.VERSION_NAME}")
         logLastExitReason()
         Scheduler.scheduleNextMorning(this)
